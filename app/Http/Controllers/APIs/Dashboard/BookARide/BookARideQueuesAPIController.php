@@ -236,10 +236,20 @@ class BookARideQueuesAPIController extends Controller
                     (int) $to,
                     $request->booking_id > 0 ? (int) $request->booking_id : null,
                 );
+                // The seat must be a seat ON THIS BUS. Checking only that the id
+                // exists lets a passenger post any seat id in the table: seat 100
+                // belongs to a 51-seater layout, and booking it on a 7-seat
+                // 9-seater oversells a bus that has no such seat, invisibly —
+                // the seat map never drew it, so nobody sees the conflict. This
+                // was unreachable only while seat_arrangements was empty.
+                $layoutId = $queue->vehicle?->seat_id;
                 foreach ($all_seats as $seatId) {
                     $seatArrangement = SeatArrangement::find($seatId);
                     if ($seatArrangement === null) {
                         return ['status' => 400, 'body' => ['error' => 'One of the selected seats does not exist.']];
+                    }
+                    if ($layoutId === null || (int) $seatArrangement->seat_id !== (int) $layoutId) {
+                        return ['status' => 400, 'body' => ['error' => 'That seat is not on this vehicle. Reload the seat map and pick again.']];
                     }
                     if (in_array((int) $seatArrangement->id, $occupied, true)) {
                         return ['status' => 400, 'body' => ['error' => 'Seat '.$seatArrangement->name.' already booked. Try a different seat!']];

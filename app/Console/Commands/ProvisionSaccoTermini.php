@@ -2,7 +2,6 @@
 
 namespace App\Console\Commands;
 
-use App\Enums\UserType;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
@@ -47,7 +46,7 @@ class ProvisionSaccoTermini extends Command
 {
     protected $signature = 'termini:provision
         {--sacco= : Only this SACCO id (default: every SACCO with active routes)}
-        {--user= : User id recorded as the author of each sacco_termini link}
+        {--user= : REQUIRED. User id recorded as the author of each sacco_termini link}
         {--dry-run : Report what would change and write nothing}';
 
     protected $description = 'Ensure every SACCO has a terminus at each of its route origins';
@@ -180,34 +179,36 @@ class ProvisionSaccoTermini extends Command
 
     /**
      * Who gets recorded as having made these links. `sacco_termini.user_id` is
-     * NOT NULL and means "the operator who attached this terminus", so it is
-     * attributed to the person running the migration rather than to some
-     * arbitrary SACCO member who did not do it.
+     * NOT NULL and means "the operator who attached this terminus" — an audit
+     * fact, so it is never guessed.
+     *
+     * There IS an obvious default here and it is the wrong one. Frankfurt has
+     * exactly ONE superadmin, `jaygithiora@gmail.com` — James Githiora, who has
+     * left the company. Falling back to "the only superadmin" would silently
+     * sign every terminus attachment on the platform with a departed employee's
+     * account, on the command's DEFAULT path. Better to stop and ask.
      */
     private function resolveAuthor(): ?int
     {
-        if ($this->option('user') !== null) {
-            $id = (int) $this->option('user');
-            if (! DB::table('users')->where('id', $id)->exists()) {
-                $this->error("--user={$id} is not a user.");
+        if ($this->option('user') === null) {
+            $this->error('--user=<id> is required: sacco_termini.user_id records WHO attached each terminus.');
+            $this->line('  It is not guessed. Pass the id of the person running this migration.');
+            $this->line('  Candidates: php artisan tinker --execute="echo App\Models\User::whereIn(\'type\',[\'admin\',\'superadmin\'])->pluck(\'email\',\'id\');"');
 
-                return null;
-            }
-
-            return $id;
+            return null;
         }
 
-        $superadmins = DB::table('users')->where('type', UserType::Superadmin->value)->pluck('id');
-        if ($superadmins->count() === 1) {
-            return (int) $superadmins->first();
+        $id = (int) $this->option('user');
+        $user = DB::table('users')->where('id', $id)->first(['id', 'email', 'type']);
+        if ($user === null) {
+            $this->error("--user={$id} is not a user.");
+
+            return null;
         }
 
-        $this->error($superadmins->isEmpty()
-            ? 'No superadmin exists to attribute these links to.'
-            : 'More than one superadmin exists, so the author is ambiguous.');
-        $this->line('  Pass --user=<id> to say who is making these attachments.');
+        $this->line("  Attributing these attachments to #{$user->id} <{$user->email}>.");
 
-        return null;
+        return $id;
     }
 
     /**

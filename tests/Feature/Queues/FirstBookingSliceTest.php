@@ -207,6 +207,18 @@ final class FirstBookingSliceTest extends QueueTestCase
     }
 
     #[Test]
+    public function provisioning_refuses_to_guess_who_is_attaching_the_terminus(): void
+    {
+        $world = $this->worldWithoutTerminus();
+
+        // The obvious default — "the only superadmin" — would sign every
+        // attachment on the platform with a departed employee's account.
+        $this->assertSame(1, Artisan::call('termini:provision', ['--sacco' => $world['sacco']->id]));
+        $this->assertStringContainsString('--user=<id> is required', Artisan::output());
+        $this->assertSame(0, SaccoTerminus::withoutGlobalScopes()->count());
+    }
+
+    #[Test]
     public function provisioning_says_so_when_a_sacco_has_no_routes_to_infer_from(): void
     {
         $sacco = $this->makeSacco();
@@ -292,6 +304,86 @@ final class FirstBookingSliceTest extends QueueTestCase
         $this->getJson('/api/auth/book_a_ride/seats?bus_id='.$world['vehicle']->id.'&id='.$queue->id)
             ->assertOk()
             ->assertJsonCount(2, 'booked');
+    }
+
+    /**
+     * The consequence of importing the incoherent layouts, pinned so it cannot
+     * arrive unnoticed.
+     *
+     * Layout 1 "9-seater" carries SEVEN cells for nine declared seats, and 625
+     * of the platform's 895 vehicles ride on it. From the moment the import
+     * runs, every one of those buses offers a seven-seat map and can sell no
+     * more than seven seats. This test does not bless that — it makes the
+     * majority-of-the-fleet effect visible in the suite and in review, so the
+     * layout question is answered deliberately rather than discovered from a
+     * conductor's complaint.
+     */
+    #[Test]
+    public function a_bus_on_the_incomplete_9_seater_layout_can_only_ever_sell_seven_seats(): void
+    {
+        $this->importSeats();
+        $layout = Seat::findOrFail(1); // "9-seater": 9 declared, 7 cells.
+
+        $this->assertSame(9, (int) $layout->seats, 'the header still claims nine');
+        $this->assertSame(7, SeatArrangement::where('seat_id', 1)->count(), 'the map only holds seven');
+
+        $world = $this->worldWithoutTerminus($layout);
+        Artisan::call('termini:provision', ['--sacco' => $world['sacco']->id, '--user' => $world['operator']->id]);
+        $terminus = Terminus::where('place_id', $world['from']->id)->firstOrFail();
+        $pending = $this->makeQueueStatus('Pending', 'Pending');
+        $queue = $this->makeQueue($world['vehicle'], $terminus, $world['route'], $pending, $world['operator']);
+
+        Sanctum::actingAs($this->makeUser([], $world['sacco']));
+
+        // The passenger is offered seven seats, not nine.
+        $map = $this->getJson('/api/auth/book_a_ride/seats?bus_id='.$world['vehicle']->id.'&id='.$queue->id)
+            ->assertOk()->json();
+        $this->assertCount(7, $map['seats']['seat']['seat_arrangements']);
+
+        // And the two seats the bus declares but has no map for cannot be
+        // reached by posting a neighbouring layout's ids instead.
+        $foreign = SeatArrangement::where('seat_id', self::COHERENT_LAYOUT)->orderBy('id')->firstOrFail();
+        $this->postJson('/api/auth/book_a_ride/booking/add', [
+            'id' => $queue->id,
+            'seats' => (string) $foreign->id,
+            'name' => 'Wanjiku',
+            'phone' => '0722123456',
+        ])->assertStatus(400)->assertJsonPath('error', 'That seat is not on this vehicle. Reload the seat map and pick again.');
+
+        $this->assertSame(0, Booking::count());
+    }
+
+    /**
+     * Checking only that a seat id EXISTS lets a passenger post any id in the
+     * table. Unreachable while seat_arrangements was empty; armed the moment it
+     * is imported, which is why the check lands in the same change.
+     */
+    #[Test]
+    public function a_seat_from_another_layout_cannot_be_booked_on_this_bus(): void
+    {
+        $this->importSeats();
+        $layout = Seat::findOrFail(self::COHERENT_LAYOUT);
+        $world = $this->worldWithoutTerminus($layout);
+        Artisan::call('termini:provision', ['--sacco' => $world['sacco']->id, '--user' => $world['operator']->id]);
+        $terminus = Terminus::where('place_id', $world['from']->id)->firstOrFail();
+        $pending = $this->makeQueueStatus('Pending', 'Pending');
+        $queue = $this->makeQueue($world['vehicle'], $terminus, $world['route'], $pending, $world['operator']);
+
+        // A cell of the 51-seater, on a bus that is a 33-seater.
+        $foreign = SeatArrangement::where('seat_id', 4)->orderBy('id')->firstOrFail();
+        $mine = SeatArrangement::where('seat_id', $layout->id)->orderBy('id')->firstOrFail();
+
+        Sanctum::actingAs($this->makeUser([], $world['sacco']));
+        $this->postJson('/api/auth/book_a_ride/booking/add', [
+            'id' => $queue->id,
+            'seats' => '['.$mine->id.','.$foreign->id.']',
+            'name' => 'Wanjiku',
+            'phone' => '0722123456',
+        ])->assertStatus(400)->assertJsonPath('error', 'That seat is not on this vehicle. Reload the seat map and pick again.');
+
+        // Refused whole — not partially written.
+        $this->assertSame(0, Booking::count());
+        $this->assertSame(0, SeatBooking::count());
     }
 
     #[Test]
