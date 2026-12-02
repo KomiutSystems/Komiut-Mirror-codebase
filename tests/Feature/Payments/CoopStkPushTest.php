@@ -752,7 +752,7 @@ final class CoopStkPushTest extends QueueTestCase
         $response = $this->postJson(self::PUSH, ['phone' => '0798881260', 'booking_id' => $booking->id])
             ->assertOk()->assertJsonPath('ResponseCode', '0');
 
-        $pushes = Http::recorded(fn (ClientRequest $r) => $r->url() === self::BASE.'/FT/stk/1.0.0')->map(fn ($p) => $p[0]);
+        $pushes = Http::recorded(fn (ClientRequest $r) => $r->url() === self::BASE.'/FT/stk/1.0.0')->map(fn ($p) => $p[0])->values();
         $this->assertSame(['M688', 'KDW 322J'], $pushes->map(fn ($r) => $r['OperatorCode'])->all());
         $this->assertNotSame($pushes[0]['MessageReference'], $pushes[1]['MessageReference'], 'a retry is a new push to the bank');
 
