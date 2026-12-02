@@ -732,6 +732,90 @@ final class CoopStkPushTest extends QueueTestCase
     }
 
     #[Test]
+    public function a_new_code_the_bank_has_not_switched_on_yet_falls_back_to_the_old_one_once(): void
+    {
+        // Co-op is re-filing MetroTrans under new codes ("M688") on its own clock.
+        Http::fake([
+            self::BASE.'/token' => Http::response(['access_token' => 'jwt-1', 'expires_in' => 3600]),
+            self::BASE.'/FT/stk/1.0.0' => function (ClientRequest $r) {
+                return $r['OperatorCode'] === 'KDW 322J'
+                    ? Http::response(['MessageCode' => '0', 'MessageDescription' => 'REQUEST ACCEPTED FOR PROCESSING'])
+                    : Http::response(['PayResponse' => null]);
+            },
+        ]);
+        $world = $this->coopWorld(operatorCode: 'M688');
+        $world['vehicle']->forceFill(['coop_operator_code_fallback' => 'KDW 322J'])->save();
+        $passenger = $this->passenger();
+        $booking = $this->unpaidBooking($world, $passenger, 150);
+        Sanctum::actingAs($passenger);
+
+        $response = $this->postJson(self::PUSH, ['phone' => '0798881260', 'booking_id' => $booking->id])
+            ->assertOk()->assertJsonPath('ResponseCode', '0');
+
+        $pushes = Http::recorded(fn (ClientRequest $r) => $r->url() === self::BASE.'/FT/stk/1.0.0')->map(fn ($p) => $p[0]);
+        $this->assertSame(['M688', 'KDW 322J'], $pushes->map(fn ($r) => $r['OperatorCode'])->all());
+        $this->assertNotSame($pushes[0]['MessageReference'], $pushes[1]['MessageReference'], 'a retry is a new push to the bank');
+
+        // The record and the app follow the push that was accepted.
+        $push = $this->pushFor($booking);
+        $this->assertSame($pushes[1]['MessageReference'], $push->callback_nonce);
+        $this->assertSame($push->callback_nonce, $push->checkout_request_id);
+        $response->assertJsonPath('CheckoutRequestID', $push->callback_nonce);
+        Bus::assertDispatched(PollCoopStkPush::class);
+    }
+
+    #[Test]
+    public function once_the_bank_has_switched_the_old_code_is_never_tried(): void
+    {
+        $this->fakeCoop();
+        $world = $this->coopWorld(operatorCode: 'M688');
+        $world['vehicle']->forceFill(['coop_operator_code_fallback' => 'KDW 322J'])->save();
+        $passenger = $this->passenger();
+        Sanctum::actingAs($passenger);
+
+        $this->postJson(self::PUSH, ['phone' => '0798881260', 'booking_id' => $this->unpaidBooking($world, $passenger, 150)->id])->assertOk();
+
+        Http::assertSentCount(2);    // one token, one push
+        Http::assertSent(fn (ClientRequest $r) => $r->url() === self::BASE.'/FT/stk/1.0.0' && $r['OperatorCode'] === 'M688');
+    }
+
+    #[Test]
+    public function a_refusal_for_another_reason_is_not_retried(): void
+    {
+        $this->fakeCoop(push: ['MessageCode' => '-2', 'MessageDescription' => 'INVALID MOBILE NUMBER']);
+        $world = $this->coopWorld(operatorCode: 'M688');
+        $world['vehicle']->forceFill(['coop_operator_code_fallback' => 'KDW 322J'])->save();
+        $passenger = $this->passenger();
+        Sanctum::actingAs($passenger);
+
+        $this->postJson(self::PUSH, ['phone' => '0798881260', 'booking_id' => $this->unpaidBooking($world, $passenger, 150)->id])->assertStatus(502);
+
+        Http::assertSentCount(2);    // one token, one push
+
+        $this->assertTrue((new CoopStkAnswer(200, ['MessageCode' => 'E_001', 'MessageDescription' => 'Invalid Operator Code']))->unknownOperator());
+        $this->assertFalse((new CoopStkAnswer(200, ['MessageCode' => 'E_002', 'MessageDescription' => 'Insufficient funds']))->unknownOperator());
+        $this->assertFalse((new CoopStkAnswer(200, ['MessageCode' => '0', 'MessageDescription' => 'REQUEST ACCEPTED FOR PROCESSING']))->unknownOperator());
+    }
+
+    #[Test]
+    public function when_neither_code_is_known_it_tries_twice_then_says_so(): void
+    {
+        $this->fakeCoop(push: ['PayResponse' => null]);
+        $world = $this->coopWorld(operatorCode: 'M688');
+        $world['vehicle']->forceFill(['coop_operator_code_fallback' => 'KDW 322J'])->save();
+        $passenger = $this->passenger();
+        $booking = $this->unpaidBooking($world, $passenger, 150);
+        Sanctum::actingAs($passenger);
+
+        $this->postJson(self::PUSH, ['phone' => '0798881260', 'booking_id' => $booking->id])
+            ->assertStatus(502)->assertJsonPath('ResponseDescription', 'The bank could not send a payment prompt for this vehicle.');
+
+        $this->assertCount(2, Http::recorded(fn (ClientRequest $r) => $r->url() === self::BASE.'/FT/stk/1.0.0'));
+        Bus::assertNotDispatched(PollCoopStkPush::class);
+        $this->assertTrue(CoopStkSettlement::wasRefused($this->pushFor($booking)));
+    }
+
+    #[Test]
     public function a_gateway_fault_is_no_answer_about_the_payment(): void
     {
         // Live refusals: no prompt went out.

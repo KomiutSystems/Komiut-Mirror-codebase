@@ -116,6 +116,21 @@ final class CoopStkAnswer
     }
 
     /**
+     * Refused because the bank does not know the operator code: {"PayResponse":
+     * null}, or "E_001 Invalid Operator Code". No prompt went out, so the push
+     * may be tried once more under the bus's previous code.
+     */
+    public function unknownOperator(): bool
+    {
+        if ($this->ok() && $this->code() === null && array_key_exists('PayResponse', $this->body) && $this->body['PayResponse'] === null) {
+            return true;
+        }
+
+        return preg_match('/^E_\d+$/i', (string) $this->code()) === 1
+            && stripos((string) $this->description(), 'operator') !== false;
+    }
+
+    /**
      * What became of the payment, from an enquiry answer.
      *
      * SUCCESS  an M-Pesa receipt, and no status field contradicting it.
