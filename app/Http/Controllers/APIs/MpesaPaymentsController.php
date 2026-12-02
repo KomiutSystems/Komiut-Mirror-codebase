@@ -710,7 +710,22 @@ class MpesaPaymentsController extends Controller
         // by -- exactly as a passenger paying the till by hand. Anything else
         // there ("Fare KDY688D", 2026-11-26) recorded the fare against no bus.
         $till = (string) $vehicle?->merchant_short_code;
-        $answer = $coop->initiate($reference, $phone, $amount, $till !== '' ? $till : preg_replace('/\s+/', '', (string) $vehicle?->plate), (string) $vehicle?->coop_operator_code);
+        $narration = $till !== '' ? $till : preg_replace('/\s+/', '', (string) $vehicle?->plate);
+        $answer = $coop->initiate($reference, $phone, $amount, $narration, (string) $vehicle?->coop_operator_code);
+
+        // The bank re-files buses under new codes on its own clock. Until it has,
+        // the new code is refused with no prompt sent, so one retry under the
+        // previous code is safe -- under a fresh reference, recorded first.
+        $fallback = (string) $vehicle?->coop_operator_code_fallback;
+        if ($answer?->unknownOperator() && $fallback !== '' && $fallback !== (string) $vehicle?->coop_operator_code) {
+            Log::warning('coop stk: operator code not set up at the bank, retried with the previous one', [
+                'plate' => $vehicle?->plate, 'code' => $vehicle?->coop_operator_code, 'fallback' => $fallback,
+            ]);
+            $reference = CoopStkClient::newReference();
+            $record->callback_nonce = $reference;
+            $record->save();
+            $answer = $coop->initiate($reference, $phone, $amount, $narration, $fallback);
+        }
 
         // Daraja's field names, so pushOutcome, openPush and the app read it
         // unchanged. Three answers, not two: accepted; plainly refused (no
