@@ -193,8 +193,16 @@ final class FareResolver
         ?CarbonInterface $at = null,
         ?array $crew = null,
     ): array {
-        // No stops named means the whole run: price the route's own ends, as
-        // both booking flows do, not the flat fare a priced ends pair overrides.
+        if ($vehicleId === null) {
+            // No bus: exactly quote(), including its documented "no stops is
+            // the flat fare".
+            $base = $this->quote($saccoId, $routeId, $fromPlaceId, $toPlaceId, $at);
+
+            return $base + ['usual' => $base['amount'], 'set_at' => null];
+        }
+
+        // A bus with no stops named is the whole run: price the route's own
+        // ends, as both booking flows do, so the quote is what booking charges.
         $bundle = $this->bundle($saccoId, $routeId);
         $ends = $bundle['endpoints'];
         $from = $fromPlaceId ?? $ends['from'];
@@ -202,10 +210,6 @@ final class FareResolver
 
         $base = $this->quote($saccoId, $routeId, $from, $to, $at);
         $sacco = $base + ['usual' => $base['amount'], 'set_at' => null];
-
-        if ($vehicleId === null) {
-            return $sacco;
-        }
 
         $crew ??= BusFares::forBus($vehicleId, $routeId);
         if ($crew === []) {
