@@ -174,7 +174,7 @@ final class SuperBodaApiTest extends QueueTestCase
             ->assertOk()
             ->assertJsonPath('rider.id', $rider->id)
             ->assertJsonPath('rider.licence_number', $rider->licence_number)
-            ->assertJsonPath('rider.national_id', $rider->national_id)
+            ->assertJsonPath('rider.national_id', '*****'.substr((string) $rider->national_id, -3))
             ->assertJsonPath('rider.presence.online', true)
             ->assertJsonPath('rider.open_ride_id', $ride->id)
             ->assertJsonPath('rider.recent_rides.0.id', $ride->id)
@@ -182,6 +182,23 @@ final class SuperBodaApiTest extends QueueTestCase
             ->assertJsonPath('rider.today.rides', 0);
 
         $this->getJson(self::BASE.'/riders/999999')->assertNotFound()->assertJsonPath('reason', 'not_found');
+    }
+
+    #[Test]
+    public function the_full_id_number_needs_review_boda_and_is_audited(): void
+    {
+        $rider = $this->makeRider();
+        $this->actAsAdmin(['View Boda']);
+        $this->getJson(self::BASE."/riders/{$rider->id}")->assertOk()
+            ->assertJsonPath('rider.national_id', '*****'.substr((string) $rider->national_id, -3));
+        $this->assertSame(0, AuditLog::where('action', 'boda.rider.national_id_viewed')->count());
+
+        $reviewer = $this->actAsAdmin(['View Boda', 'Review Boda']);
+        $this->getJson(self::BASE."/riders/{$rider->id}")->assertOk()
+            ->assertJsonPath('rider.national_id', $rider->national_id);
+        $log = AuditLog::where('action', 'boda.rider.national_id_viewed')->sole();
+        $this->assertSame((string) $rider->id, $log->subject_id);
+        $this->assertSame((string) $reviewer->id, $log->actor_id);
     }
 
     #[Test]

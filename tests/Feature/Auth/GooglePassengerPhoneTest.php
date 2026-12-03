@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature\Auth;
 
 use App\Enums\UserType;
+use App\Models\Boda\BodaRider;
 use App\Models\User;
 use App\Models\VehicleUser;
 use Laravel\Sanctum\Sanctum;
@@ -124,6 +125,23 @@ final class GooglePassengerPhoneTest extends QueueTestCase
             ->assertJsonPath('errors.phone.0', 'That phone number is already in use.');
 
         $this->assertSame('0712345678', $live->fresh()->phone, 'a live account keeps its number');
+    }
+
+    #[Test]
+    public function a_boda_riders_number_is_never_taken(): void
+    {
+        // A role-less passenger who rides boda signs in by OTP on this number.
+        $rider = $this->passenger(['phone' => '0712345678']);
+        BodaRider::create([
+            'user_id' => $rider->id, 'brand' => 'testing', 'class' => 'boda', 'plate' => 'KMFA123A',
+            'licence_number' => 'DL1', 'status' => 'approved', 'approved_at' => now(),
+        ]);
+
+        Sanctum::actingAs($this->googleSignup());
+
+        $this->postJson(self::ENDPOINT, ['phone' => '0712345678'])->assertStatus(422);
+
+        $this->assertSame('0712345678', $rider->fresh()->phone);
     }
 
     #[Test]

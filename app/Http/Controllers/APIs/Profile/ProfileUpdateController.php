@@ -97,6 +97,8 @@ class ProfileUpdateController extends Controller
             // the guard silently inverted, and the first version of this shipped
             // past a test because of it.
             ->whereDoesntHave('vehicle_users', fn ($q) => $q->withoutGlobalScopes())
+            // A boda rider signs in by OTP on this number; releasing it locks them out.
+            ->whereNotExists(fn ($q) => $q->from('boda_riders')->whereColumn('boda_riders.user_id', 'users.id'))
             ->first();
 
         if ($holder === null || ! $holder->isPassenger()) {

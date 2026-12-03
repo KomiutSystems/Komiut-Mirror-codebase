@@ -55,9 +55,11 @@ class IdempotentRequest
             return response()->json(['error' => 'Idempotency-Key must be 128 characters or fewer.'], 400);
         }
 
+        // A boda applicant has no user: scope by its application (boda.applicant runs first).
+        $applicant = $request->attributes->get(BodaApplicant::ATTRIBUTE);
         $cacheKey = sprintf(
             'idempotency:%s:%s:%s',
-            (string) ($request->user()?->getAuthIdentifier() ?? 'anon'),
+            (string) ($request->user()?->getAuthIdentifier() ?? ($applicant !== null ? 'bap:'.$applicant->getKey() : 'anon')),
             $request->path(),
             hash('sha256', $key),
         );

@@ -37,6 +37,8 @@ class CrewSessionLimits
         // Signing in again (or as someone else) with a stale token still on
         // the request must never be refused.
         .'|mobile/login|driver/login|login|register|social/[a-z]+|forgot-password|reset-password|verify-otp'
+        // Boda rider sign-in (phone OTP).
+        .'|boda/otp(/verify)?'
         .')$#';
 
     public function handle(Request $request, Closure $next): Response

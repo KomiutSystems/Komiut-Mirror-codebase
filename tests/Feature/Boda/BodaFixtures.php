@@ -78,6 +78,13 @@ trait BodaFixtures
             'national_id' => (string) (30000000 + $n),
             'status' => $status,
             'approved_at' => $status === 'approved' ? now() : null,
+            // Ready to ride once approved: documents verified, a year left on each.
+            'licence_verified_at' => now(),
+            'licence_expires_on' => now()->addYear()->toDateString(),
+            'insurer' => 'Jubilee',
+            'insurance_number' => 'INS'.$n,
+            'insurance_verified_at' => now(),
+            'insurance_expires_on' => now()->addYear()->toDateString(),
         ], $attrs));
     }
 

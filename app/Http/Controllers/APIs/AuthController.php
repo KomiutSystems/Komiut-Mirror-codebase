@@ -20,6 +20,7 @@ use App\Services\Sacco\SaccoDirectory;
 use App\Services\Super\Access\AccessChangeRecorder;
 use App\Support\Email;
 use App\Support\Phone;
+use App\Support\StaffCapability;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -560,9 +561,7 @@ class AuthController extends Controller
      */
     private function isStaffAccount(User $user): bool
     {
-        return in_array($user->type, [UserType::Admin, UserType::Superadmin], true)
-            || $user->roles()->exists()
-            || $user->permissions()->exists();
+        return StaffCapability::has($user);
     }
 
     /**
@@ -744,19 +743,30 @@ class AuthController extends Controller
      */
     protected function respondWithToken(array $tokens, $crew)
     {
-        return response()->json([
-            'user' => User::where('id', auth()->user()->id)->with(['gender', 'roles'])->first(),
+        return response()->json(self::loginPayload(auth()->user(), $tokens, $crew));
+    }
+
+    /**
+     * The sign-in response body for $user. Also the boda OTP verify `session`.
+     *
+     * @param  array{access_token: string, refresh_token: string, expires_at: string|null, refresh_expires_at: string}  $tokens
+     * @return array<string, mixed>
+     */
+    public static function loginPayload(User $user, array $tokens, $crew = null): array
+    {
+        return [
+            'user' => User::where('id', $user->id)->with(['gender', 'roles'])->first(),
             'crew' => $crew,
-            'permissions' => auth()->user()->getAllPermissions()->pluck('name'),
-            'vehicle_users' => VehicleUser::with('vehicle.seat', 'vehicle.sacco')->where('user_id', auth()->user()->id)
+            'permissions' => $user->getAllPermissions()->pluck('name'),
+            'vehicle_users' => VehicleUser::with('vehicle.seat', 'vehicle.sacco')->where('user_id', $user->id)
                 ->where('status', true)->get(),
             // NOT terminus_users directly. That table is never written by this
             // system -- 450 crew assignments in Frankfurt and zero terminus
             // rows -- and this list is the driver app's ONLY source for its
             // terminus picker, so every driver would have opened it empty and
             // been unable to join a queue at all. See AvailableTermini.
-            'termini' => app(AvailableTermini::class)->forDriver(auth()->user()),
-            'sacco' => Sacco::where('id', auth()->user()->sacco_id)->first(),
+            'termini' => app(AvailableTermini::class)->forDriver($user),
+            'sacco' => Sacco::where('id', $user->sacco_id)->first(),
             // `access_token` and `token_type` keep their old names and meaning,
             // so every existing client is unaffected. The three keys after them
             // are additive: a client that ignores them behaves exactly as it did
@@ -766,7 +776,7 @@ class AuthController extends Controller
             'refresh_token' => $tokens['refresh_token'],
             'expires_at' => $tokens['expires_at'],
             'refresh_expires_at' => $tokens['refresh_expires_at'],
-        ]);
+        ];
     }
 
     public function generateRandomAlphabets($length)

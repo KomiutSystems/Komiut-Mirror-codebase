@@ -212,6 +212,14 @@ return [
         'previous_keys' => env('QR_PREVIOUS_KEYS'),
     ],
 
+    // Boda OTP SMS only; everything else stays on SmsSender. No key/sender defaults.
+    'blessedtexts' => [
+        'url' => env('BLESSEDTEXTS_URL', 'https://api.blessedtexts.com/api/sms/v1/sendsms'),
+        'key' => env('BLESSEDTEXTS_API_KEY'),
+        'sender_id' => env('BLESSEDTEXTS_SENDER_ID'),
+        'timeout' => 10,
+    ],
+
     'mpesa_pull' => [
         'nominated_number' => env('MPESA_PULL_NOMINATED_NUMBER'),
         'callback_url' => env('MPESA_PULL_CALLBACK_URL', 'https://payments.komiut.com/api/pull/callback'),

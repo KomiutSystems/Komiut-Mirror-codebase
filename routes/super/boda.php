@@ -5,9 +5,10 @@ declare(strict_types=1);
 /*
 | Super-admin boda domain routes. Prefix + middleware (brand, auth:sanctum,
 | super) come from routes/api.php. Reads: permission:View Boda. Writes:
-| permission:Manage Boda + throttle:30,1.
+| permission:Manage Boda + throttle:30,1. Rider applications: Review Boda.
 */
 
+use App\Http\Controllers\APIs\Super\Boda\ApplicationsController;
 use App\Http\Controllers\APIs\Super\Boda\LedgerController;
 use App\Http\Controllers\APIs\Super\Boda\RidersController;
 use App\Http\Controllers\APIs\Super\Boda\RidesController;
@@ -35,4 +36,19 @@ Route::middleware(['permission:Manage Boda', 'throttle:30,1'])->group(function (
     // A ride the app left open (e.g. in_progress, rider gone): closed by ops.
     Route::post('boda/rides/{id}/cancel', [RidesController::class, 'cancel'])->whereNumber('id');
     Route::post('boda/rides/{id}/complete', [RidesController::class, 'complete'])->whereNumber('id');
+});
+
+// Rider applications. Review Boda for all; writes throttled and audited. No route
+// constraints: a bad uuid or key is the controller's 404, after the permission check.
+Route::middleware('permission:Review Boda')->group(function (): void {
+    Route::get('boda/applications', [ApplicationsController::class, 'index']);
+    Route::get('boda/applications/{uuid}', [ApplicationsController::class, 'show']);
+});
+
+Route::middleware(['permission:Review Boda', 'throttle:30,1'])->group(function (): void {
+    Route::post('boda/applications/{uuid}/items/{key}', [ApplicationsController::class, 'item']);
+    Route::put('boda/applications/{uuid}/identity', [ApplicationsController::class, 'identity']);
+    Route::put('boda/applications/{uuid}/documents', [ApplicationsController::class, 'documents']);
+    Route::post('boda/applications/{uuid}/verify-documents', [ApplicationsController::class, 'verifyDocuments']);
+    Route::post('boda/applications/{uuid}/decision', [ApplicationsController::class, 'decision']);
 });

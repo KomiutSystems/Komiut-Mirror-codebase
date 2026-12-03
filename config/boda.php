@@ -39,4 +39,32 @@ return [
     'max_candidates' => 5,
 
     'currency' => 'KES',
+
+    // Rider onboarding: phone OTP, applicant tokens, KYC photos.
+    'onboarding' => [
+        'otp_ttl_seconds' => (int) env('BODA_OTP_TTL_SECONDS', 300),
+        'otp_max_attempts' => (int) env('BODA_OTP_MAX_ATTEMPTS', 5),
+        'resend_cooldown_seconds' => (int) env('BODA_OTP_RESEND_COOLDOWN', 30),
+        'sends_per_phone_15m' => (int) env('BODA_OTP_SENDS_PER_PHONE_15M', 3),
+        'sends_per_phone_day' => (int) env('BODA_OTP_SENDS_PER_PHONE_DAY', 10),
+        'sends_per_ip_hour' => (int) env('BODA_OTP_SENDS_PER_IP_HOUR', 20),
+        'sends_per_device_hour' => (int) env('BODA_OTP_SENDS_PER_DEVICE_HOUR', 6),
+        // SMS-pumping circuit breaker.
+        'sends_global_hour' => (int) env('BODA_OTP_SENDS_GLOBAL_HOUR', 500),
+        'verifies_per_phone_day' => (int) env('BODA_OTP_VERIFIES_PER_PHONE_DAY', 20),
+        'applicant_token_days' => (int) env('BODA_APPLICANT_TOKEN_DAYS', 7),
+        'max_tokens_per_application' => (int) env('BODA_MAX_TOKENS_PER_APPLICATION', 5),
+        // Prod bodies cap at 8 MB.
+        'photo_max_bytes' => (int) env('BODA_PHOTO_MAX_BYTES', 7340032),
+        'photo_max_side' => (int) env('BODA_PHOTO_MAX_SIDE', 8000),
+        'photo_max_pixels' => (int) env('BODA_PHOTO_MAX_PIXELS', 30000000),
+        'photo_output_long_edge' => (int) env('BODA_PHOTO_OUTPUT_LONG_EDGE', 2000),
+        'photo_jpeg_quality' => (int) env('BODA_PHOTO_JPEG_QUALITY', 82),
+        'image_url_minutes' => (int) env('BODA_IMAGE_URL_MINUTES', 5),
+        'draft_purge_days' => (int) env('BODA_DRAFT_PURGE_DAYS', 90),
+        'uploads_per_application_hour' => (int) env('BODA_UPLOADS_PER_APPLICATION_HOUR', 40),
+        // Photo decodes at once per host (each can take ~200 MB); a full pool is a 429.
+        'decode_slots' => (int) env('BODA_PHOTO_DECODE_SLOTS', 2),
+        'decode_slot_dir' => env('BODA_PHOTO_DECODE_SLOT_DIR', storage_path('framework/cache/boda-decode')),
+    ],
 ];

@@ -6,29 +6,61 @@ namespace App\Services\Boda;
 
 use App\Enums\Boda\OfferStatus;
 use App\Enums\Boda\RideStatus;
+use App\Models\Boda\BodaApplication;
 use App\Models\Boda\BodaRide;
 use App\Models\Boda\BodaRideOffer;
 use App\Models\Boda\BodaRider;
+use App\Services\Boda\Onboarding\Retention;
+use App\Services\Boda\Onboarding\SessionEligibility;
+use App\Support\Msisdn;
 use Illuminate\Support\Facades\DB;
 
 /** A user deleting their account: the boda side of it. Rides and ledger stay; identity goes. */
 final class AccountDeletion
 {
-    public function __construct(private readonly Dispatcher $dispatcher) {}
+    public function __construct(
+        private readonly Dispatcher $dispatcher,
+        private readonly Retention $retention,
+    ) {}
 
-    /** Inside the deletion transaction: KYC redacted, plate freed, rider suspended and off the map. */
-    public function scrub(int $userId): void
+    /**
+     * Inside the deletion transaction: applications (by user, or by a proven phone,
+     * any brand) deleted, KYC redacted, plate freed, rider suspended and off the map.
+     * $phone is the user's phone as it was before the account was scrubbed.
+     * Returns the deleted application ids: pass them to closeOut() for the files.
+     *
+     * @return list<string>
+     */
+    public function scrub(int $userId, ?string $phone = null): array
     {
+        $msisdn = Msisdn::normalise($phone);
+
+        // users.phone is unverified: by phone only when Approval proved this user holds it,
+        // and only unlinked ones (one linked to someone else, who held the number before, is theirs).
+        $byPhone = $msisdn !== null && SessionEligibility::approvedLinkExists($userId, $msisdn);
+        $applicationIds = BodaApplication::query()
+            ->where(fn ($q) => $q->where('user_id', $userId)
+                ->when($byPhone, fn ($q) => $q->orWhere(fn ($q) => $q->where('phone', $msisdn)->whereNull('user_id'))))
+            ->pluck('id')->map(fn ($id): string => (string) $id)->all();
+        if ($applicationIds !== []) {
+            // Items and applicant tokens cascade.
+            BodaApplication::query()->whereIn('id', $applicationIds)->delete();
+        }
+        // OTP challenges stay: they are the send/verify rate-limit ledger. Retention purges them after 2 days.
+
         $riderId = DB::table('boda_riders')->where('user_id', $userId)->value('id');
         if ($riderId === null) {
-            return;
+            return $applicationIds;
         }
 
         // '-' never survives normalisePlate, so no applicant's plate can collide with these.
         $tag = 'DEL-'.$riderId;
         DB::table('boda_riders')->where('id', $riderId)->update([
-            'national_id' => $tag,
+            'national_id' => null,
+            'national_id_hmac' => null,
             'licence_number' => $tag,
+            'insurance_number' => null,
+            'application_id' => null,
             'plate' => $tag,
             'status' => 'suspended',
             'status_reason' => 'account_deleted',
@@ -41,10 +73,27 @@ final class AccountDeletion
             'longitude' => null,
             'updated_at' => now(),
         ]);
+
+        return $applicationIds;
     }
 
-    /** After commit: hand back a pending offer and close rides nobody can now finish from this account. */
-    public function closeOut(int $userId): void
+    /**
+     * After commit: hand back a pending offer, close rides nobody can now finish
+     * from this account, then delete the scrubbed applications' files.
+     *
+     * @param  list<string>  $applicationIds  what scrub() returned
+     */
+    public function closeOut(int $userId, array $applicationIds = []): void
+    {
+        try {
+            $this->closeRides($userId);
+        } finally {
+            // A failed delete is reported; boda:purge-applications removes orphaned directories.
+            $this->retention->purgeFilesOf($applicationIds);
+        }
+    }
+
+    private function closeRides(int $userId): void
     {
         $rider = BodaRider::where('user_id', $userId)->first();
         if ($rider !== null) {

@@ -94,6 +94,8 @@ class Kernel extends HttpKernel
         'super'=>\App\Http\Middleware\EnsureSuperAdmin::class,
         // A POST the client may retry: same Idempotency-Key, same response, one write.
         'idempotent'=>\App\Http\Middleware\IdempotentRequest::class,
+        // Boda applicant (no account): `bap_` bearer -> request attribute boda_application.
+        'boda.applicant'=>\App\Http\Middleware\BodaApplicant::class,
         // A payment notification: only its sender's addresses may post (refusals are kept for replay).
         'callback.source'=>\App\Http\Middleware\CallbackSourceAllowlist::class,
         'bank.source'=>\App\Http\Middleware\CallbackSourceAllowlist::class,

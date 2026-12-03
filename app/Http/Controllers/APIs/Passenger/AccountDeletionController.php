@@ -27,7 +27,8 @@ use Illuminate\Support\Str;
  *   LEAVES   every field that identifies a person -- names, phone, email,
  *            national id, date of birth, the social-login identity, the
  *            profile image, the password, a boda rider's licence, national id
- *            and plate -- and every way back in: Sanctum tokens, refresh
+ *            and plate, any boda rider application and its photos -- and
+ *            every way back in: Sanctum tokens, refresh
  *            tokens, push-notification device tokens.
  *
  *   STAYS    the money. Bookings, M-Pesa receipts and the loyalty ledger are
@@ -63,8 +64,9 @@ final class AccountDeletionController extends Controller
         }
 
         $userId = (int) $user->id;
+        $phone = (string) $user->phone;
 
-        DB::transaction(function () use ($user, $userId): void {
+        $bodaApplications = DB::transaction(function () use ($user, $userId, $phone): array {
             // Every way back in, first -- so nothing can act as this person
             // between here and the commit.
             $user->tokens()->delete();
@@ -88,11 +90,11 @@ final class AccountDeletionController extends Controller
                 'updated_at' => now(),
             ]);
 
-            app(BodaAccountDeletion::class)->scrub($userId);
+            return app(BodaAccountDeletion::class)->scrub($userId, $phone);
         });
 
         try {
-            app(BodaAccountDeletion::class)->closeOut($userId);
+            app(BodaAccountDeletion::class)->closeOut($userId, $bodaApplications);
         } catch (\Throwable $e) {
             report($e);
         }

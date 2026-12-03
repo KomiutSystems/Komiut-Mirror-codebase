@@ -197,6 +197,8 @@ final class Roles
         'Manage Wallet Float',
         // Boda ride-hailing console: riders, rides, tariff, rider ledger.
         'View Boda', 'Manage Boda',
+        // Rider applications and their KYC photos.
+        'Review Boda',
     ];
 
     /** Roles a SACCO admin may assign to their own staff (never platform roles). */

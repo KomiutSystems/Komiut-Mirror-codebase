@@ -45,6 +45,7 @@ final class LegalPagesController extends Controller
   <li>Your profile photo</li>
   <li>Your Google or Apple sign-in link</li>
   <li>Every sign-in session and every device registered for notifications</li>
+  <li>Any boda rider application, with the photos and documents you uploaded for it</li>
   <li>Any unspent loyalty points -- these are forfeited with the account</li>
 </ul>
 
