@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Services;
 
 use App\Http\Controllers\Controller;
 use App\Models\FirebaseToken;
+use App\Services\Notifications\FcmSender;
 use App\Services\Notifications\FirebaseCredentials;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -24,7 +25,8 @@ class SendFCMMessageController extends Controller
         // inside the M-Pesa callback handler (MpesaPaymentsController dispatches
         // SendFCMJob, and QUEUE_CONNECTION is sync); no push is ever worth
         // failing the request that records a real payment.
-        $brand = Context::has('brand') ? (string) Context::get('brand') : 'komiut';
+        // The recipient's app, not the brand that triggered the push.
+        $brand = is_string($token) ? FcmSender::brandOfToken($token) : (Context::has('brand') ? (string) Context::get('brand') : 'komiut');
         $resolved = FirebaseCredentials::forBrand($brand) ?? FirebaseCredentials::forBrand('komiut');
         if ($resolved === null) {
             Log::warning('fcm(legacy): no firebase credentials, skipping push', ['brand' => $brand]);

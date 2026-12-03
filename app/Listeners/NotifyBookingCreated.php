@@ -83,7 +83,8 @@ class NotifyBookingCreated
      */
     private function activeDriver(\App\Models\Booking $booking): ?User
     {
-        $vehicleId = $booking->queue?->vehicle_id;
+        // By id, unscoped: the booking may be on the other brand's bus.
+        $vehicleId = \App\Models\Queue::withoutGlobalScopes()->whereKey($booking->queue_id)->value('vehicle_id');
         if (! $vehicleId) {
             return null;
         }

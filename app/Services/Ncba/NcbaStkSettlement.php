@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Services\Ncba;
 
+use App\Brands\BrandContext;
+use App\Brands\BrandRegistry;
 use App\Http\Controllers\APIs\MpesaPaymentsController;
 use App\Models\MpesaBookingCallback;
 use App\Models\MpesaQrcodePayment;
@@ -12,6 +14,7 @@ use App\Models\Vehicle;
 use App\Services\Mpesa\StandInReceipt;
 use App\Services\Mpesa\StkPushSubject;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -61,6 +64,7 @@ class NcbaStkSettlement
 
         if ($status === 'SUCCESS') {
             [$vehicle, $amount] = StkPushSubject::of($push);
+            $this->asTheBus($vehicle);
             app(MpesaPaymentsController::class)->applyStkResult($push, $vehicle?->brand, 0, $description, [
                 'amount' => $amount,
                 'transid' => $this->receipt($push, $vehicle, $amount),
@@ -77,6 +81,7 @@ class NcbaStkSettlement
             // mean specific things on the status screen (1 is "insufficient
             // funds"). NCBA's own description is what the passenger is shown.
             [$vehicle] = StkPushSubject::of($push);
+            $this->asTheBus($vehicle);
             app(MpesaPaymentsController::class)->applyStkResult($push, $vehicle?->brand, null, $description ?: 'Payment was not completed.', null, $answer);
 
             return self::FAILED;
@@ -95,6 +100,17 @@ class NcbaStkSettlement
      * If it has not landed yet, NCBA's TransactionID stands in -- unique per
      * push, which the receipt column needs, and enough to find it later.
      */
+    /**
+     * Settle under the BUS's brand, as CoopStkSettlement does. The poll job
+     * carries the brand of whoever pushed, and a passenger on the other app
+     * would otherwise settle a booking that brand cannot see.
+     */
+    private function asTheBus(?Vehicle $vehicle): void
+    {
+        $brand = filled($vehicle?->brand) ? app(BrandRegistry::class)->get((string) $vehicle->brand) : null;
+        $brand !== null ? app(BrandContext::class)->apply($brand) : Context::forget('brand');
+    }
+
     private function receipt(MpesaStkCallback $push, ?Vehicle $vehicle, float $amount): string
     {
         $fallback = StandInReceipt::forNcba((string) $push->checkout_request_id);

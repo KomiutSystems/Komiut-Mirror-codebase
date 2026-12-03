@@ -23,8 +23,10 @@ use Illuminate\Support\Facades\Context;
  * see boundedBySomethingTighter(). A super admin sits above every boundary; a
  * SACCO admin is already confined by SaccoScope to their own SACCO, which spans
  * brands when the SACCO does; and a bank is confined by FinancierScope to the
- * buses it financed, which is exactly the view the banks asked for. Everyone
- * else — passengers, drivers, unauthenticated callers — stays brand-scoped.
+ * buses it financed, which is exactly the view the banks asked for. Passengers
+ * are exempt too (ridesAcrossBrands). Crew always carry a SACCO, so in practice
+ * only unauthenticated callers -- callbacks, driver login, public pages -- stay
+ * brand-scoped.
  *
  * When no brand is active (console commands, non-brand requests, queued jobs with
  * no brand), it does not scope — matching how those contexts already behave.
@@ -55,14 +57,32 @@ final class BrandScope implements Scope
      *
      *   - A super admin sits above every boundary, as before.
      *
-     * Everyone else — passengers, drivers, unauthenticated callers — stays
-     * brand-scoped, which is the case this scope was written for.
+     * Passengers are exempted separately (ridesAcrossBrands).
      */
     private function boundedBySomethingTighter(User $user): bool
     {
         return PlatformConsole::seesAllTenants($user)
             || $user->isBankUser()
             || $user->currentSaccoId() !== null;
+    }
+
+    /**
+     * A passenger is not split by brand at all (decided 2026-12-03).
+     *
+     * Brands exist because of the banks, not because of riders: a bus live on
+     * a route is offered to whoever is going that way, from either app. With
+     * the brand on, a Komiut passenger never saw KDW 978G (a Co-op, so 2Safiri,
+     * NICCO bus) live on Alsops - Ambassadeur, and a 2Safiri passenger who did
+     * got no SACCO and no fare for it, because NICCO's own row is Komiut.
+     *
+     * What a passenger may read is bounded by what is theirs (user_id) and by
+     * SaccoScope's cross-tenant rules, never by brand -- their one wallet
+     * already spans both brands. Money still follows the BUS: payments run
+     * under the bus's brand (BusBrand::adopt) and settle to its bank.
+     */
+    private function ridesAcrossBrands(User $user): bool
+    {
+        return $user->isPassenger();
     }
 
     public function apply(Builder $builder, Model $model): void
@@ -72,7 +92,7 @@ final class BrandScope implements Scope
         }
 
         $user = Auth::user();
-        if ($user instanceof User && $this->boundedBySomethingTighter($user)) {
+        if ($user instanceof User && ($this->boundedBySomethingTighter($user) || $this->ridesAcrossBrands($user))) {
             return;
         }
 

@@ -95,10 +95,8 @@ Broadcast::channel('vehicle.{vehicleId}', function ($user, int $vehicleId) {
  *
  * Admitted exactly when buses/live would answer for that key
  * (SavedBuses::admitsToChannel): a key this server made, for a bus in
- * service, behind the same brand wall -- a matatu only from its own brand's
- * app, a school bus from either -- so the channel is never a way round
- * `missing`. The brand is read off this request's X-App-Key (or host), as
- * ResolveBrand would; when neither names a brand, no matatu is admitted.
+ * service, any of our brands from either app -- so the channel is never a
+ * way round `missing`.
  * Capped per user per minute: /broadcasting/auth has no throttle of its own.
  *
  * Read with the query builder, for the reason the trip channel documents.

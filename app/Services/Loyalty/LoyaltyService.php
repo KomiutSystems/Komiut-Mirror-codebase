@@ -233,10 +233,7 @@ class LoyaltyService
      * off must not silently delete points people have already earned from their
      * screen — those keep their card, marked is_active false.
      *
-     * BRAND still applies, so a Komiut passenger is never offered a SACCO that
-     * runs no Komiut buses — but it is applied through the VEHICLES rather than
-     * through saccos.brand, which is one column and therefore has no correct
-     * value for NICCO, whose 180 buses split 126 komiut / 54 safiri.
+     * BRAND does not apply (2026-12-03): a passenger rides any brand's bus.
      *
      * SACCOSCOPE is dropped deliberately: it fails closed on a NULL sacco_id,
      * and a passenger belongs to no SACCO by definition — the same reason Sacco
@@ -252,39 +249,16 @@ class LoyaltyService
         $active = LoyaltyProgram::withoutGlobalScope(SaccoScope::class)
             ->withoutGlobalScope(BrandScope::class)
             ->where('is_active', true)
-            // Brand-scoped through the VEHICLES, not through saccos.brand.
-            //
-            // BrandScope reaches brand via `sacco`, and saccos.brand is a single
-            // column the schema itself calls the SACCO's PRIMARY brand and
-            // explicitly not authoritative -- vehicle brand is. NICCO is why:
-            // 126 of its buses are komiut and 54 are safiri, and it is the only
-            // SACCO on the platform spanning two. No value of that one column is
-            // correct for it. Set it to komiut and a 2Safiri passenger riding one
-            // of those 54 buses is never shown the card; set it to safiri and
-            // every Komiut passenger loses it.
-            //
-            // That passenger EARNS either way -- earnForFare resolves the
-            // programme through activeProgram(), which drops all scopes -- so a
-            // brand-scoped card list hides a scheme they are already accruing
-            // points in. Exactly the bug this method exists to fix, leaking back
-            // in through the cross-brand case.
-            //
-            // A raw subquery on `vehicles` rather than whereHas('sacco.vehicles'):
-            // it needs no relation that does not exist yet, and it cannot pick up
-            // Vehicle's own global scopes in a passenger request that has no SACCO.
-            //
-            // OR the programme opts into this brand via `also_shown_on`: a SACCO
-            // advertised to another brand's passengers without moving its buses
-            // (MetroTrans: staff and bank on safiri, card on komiut too).
+            // Every active programme whose SACCO runs a bus, in BOTH apps:
+            // passengers are not split by brand (BrandScope::ridesAcrossBrands),
+            // so `also_shown_on` is now moot. A fleetless SACCO is still never
+            // advertised -- nobody can ride toward its reward. A raw subquery
+            // on `vehicles`, so Vehicle's own global scopes cannot narrow it.
             ->when(
                 Context::has('brand'),
-                fn ($q) => $q->where(fn ($w) => $w
-                    ->whereIn('sacco_id', function ($sub) {
-                        $sub->select('sacco_id')->from('vehicles')
-                            ->where('brand', (string) Context::get('brand'))
-                            ->whereNotNull('sacco_id');
-                    })
-                    ->orWhereJsonContains('also_shown_on', (string) Context::get('brand')))
+                fn ($q) => $q->whereIn('sacco_id', function ($sub) {
+                    $sub->select('sacco_id')->from('vehicles')->whereNotNull('sacco_id');
+                })
             )
             ->get()
             ->keyBy('sacco_id');
@@ -1129,10 +1103,11 @@ class LoyaltyService
 
     private function saccoIdForBooking(Booking $booking): ?int
     {
-        $booking->loadMissing('queue.vehicle');
+        // Unscoped, by id: whichever brand is in context, points belong to
+        // the BUS's SACCO.
+        $vehicleId = Queue::withoutGlobalScopes()->whereKey($booking->queue_id)->value('vehicle_id');
+        $saccoId = $vehicleId === null ? null : Vehicle::withoutGlobalScopes()->whereKey($vehicleId)->value('sacco_id');
 
-        return $booking->queue?->vehicle?->sacco_id !== null
-            ? (int) $booking->queue->vehicle->sacco_id
-            : null;
+        return $saccoId === null ? null : (int) $saccoId;
     }
 }

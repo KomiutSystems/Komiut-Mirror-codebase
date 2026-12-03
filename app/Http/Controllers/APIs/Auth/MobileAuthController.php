@@ -142,7 +142,9 @@ class MobileAuthController extends Controller
         // plate, on the bus they are assigned to -- the password says who they
         // are, not which bus, and only the plate sign-in moves them to another.
         if ($isCrew) {
-            $bus = VehicleUser::with('vehicle:id,plate')->where('user_id', $user->id)
+            // Either brand's bus: the sign-in is unauthenticated, so the
+            // app's brand would otherwise hide the other brand's assignment.
+            $bus = VehicleUser::with(['vehicle' => fn ($q) => $q->withoutGlobalScope(\App\Models\Scopes\BrandScope::class)->select('id', 'plate')])->where('user_id', $user->id)
                 ->where('status', true)->whereNull('end_date')->latest('id')->first()?->vehicle;
             if ($bus === null || ! filled($bus->plate)) {
                 app(LoginRefusals::class)->record('mobile', LoginRefusals::NO_ASSIGNMENT, $phone, $request->ip(), ['user_id' => (int) $user->id]);

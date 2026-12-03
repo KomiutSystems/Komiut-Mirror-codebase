@@ -8,8 +8,10 @@ use App\Models\FarePeriod;
 use App\Models\Route;
 use App\Models\RouteFare;
 use App\Models\SaccoRoute;
+use App\Models\Scopes\BrandScope;
 use App\Models\Scopes\SaccoScope;
 use Carbon\CarbonInterface;
+use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 
@@ -243,11 +245,16 @@ final class FareResolver
      */
     public function bundle(int $saccoId, int $routeId): array
     {
-        return Cache::remember(
+        return $this->store()->remember(
             $this->cacheKey($saccoId, $routeId),
             (int) config('booking.fare_cache_ttl', 3600),
             function () use ($saccoId, $routeId): array {
+                // No brand: one SACCO and route has one price, whichever app
+                // asks. RouteFare reaches brand via saccos.brand, which is
+                // komiut for NICCO, so 2Safiri riders of its Co-op buses got
+                // no stop fares and were quoted the whole-route one.
                 $fares = RouteFare::withoutGlobalScope(SaccoScope::class)
+                    ->withoutGlobalScope(BrandScope::class)
                     ->where('sacco_id', $saccoId)
                     ->where('route_id', $routeId)
                     ->where('status', true)
@@ -335,7 +342,17 @@ final class FareResolver
     /** Drop the cached bundle after a SACCO edits a fare. */
     public function forget(int $saccoId, int $routeId): void
     {
-        Cache::forget($this->cacheKey($saccoId, $routeId));
+        $this->store()->forget($this->cacheKey($saccoId, $routeId));
+    }
+
+    /**
+     * The store both apps share. The default store is re-prefixed per brand
+     * (BrandContext), so a fare edited on one brand's dashboard stayed stale
+     * in the other app's copy for the TTL.
+     */
+    private function store(): CacheRepository
+    {
+        return config('cache.default') === 'redis' ? Cache::store('shared') : Cache::store();
     }
 
     /**
@@ -364,6 +381,7 @@ final class FareResolver
         // v3: the bundle gained `endpoints`. A v2 entry left in the cache has
         // no such key, and quote() would fatal on it for the whole TTL after a
         // deploy. Bumping the version retires them instantly instead.
-        return "fares:v3:{$saccoId}:{$routeId}";
+        // v4: moved to the shared store, built brand-blind.
+        return "fares:v4:{$saccoId}:{$routeId}";
     }
 }

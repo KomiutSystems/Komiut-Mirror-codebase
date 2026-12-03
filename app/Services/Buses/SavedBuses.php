@@ -45,10 +45,9 @@ use Throwable;
  *   - In service: the vehicle is switched on and so is its operator (a SACCO
  *     or a school). A bus that is off does not exist as far as the app is
  *     concerned.
- *   - Brand: a MATATU is seen only from its own brand's app, as on the
- *     passenger nearby map (see brandWall()). A SCHOOL bus is seen from both
- *     apps: a parent's phone runs whichever app they installed. The same wall
- *     on search, on live and on the bus channel (admitsToChannel()).
+ *   - Brand: none for a passenger, who sees any of our buses from either
+ *     app; others see a matatu from its own brand's app (see brandWall()).
+ *     The same rule on search, on live and on the bus channel.
  *   - Fields: each response is built field by field. Never a till, merchant
  *     code, financier, owner, driver or phone number.
  */
@@ -389,13 +388,14 @@ final class SavedBuses
      * confines to their own SACCO, in both brands). The same here:
      *
      *   - a superadmin: no wall;
-     *   - otherwise a matatu must carry the app's brand, or be one nearby
-     *     shows this caller across brands: in their own SACCO, or financed by
-     *     their bank;
+     *   - a PASSENGER sees a matatu of any brand we run, from either app
+     *     (2026-12-03: passengers are not split by brand);
+     *   - anyone else: a matatu of the app's brand, or one in their own SACCO,
+     *     or financed by their bank;
      *   - a school bus passes in either app.
      *
-     * No brand at all (a channel auth that names no app) admits no matatu
-     * beyond those exceptions: the wall fails closed.
+     * No brand at all (a channel auth that names no app) admits no matatu to
+     * a non-passenger beyond those exceptions: the wall fails closed.
      *
      * Saved buses are open by plate within the brand, by design, so SaccoScope's
      * and FinancierScope's narrowing is not mirrored -- only their exemption
@@ -410,9 +410,15 @@ final class SavedBuses
         $ownSacco = $viewer?->currentSaccoId();
         $bank = $viewer !== null && $viewer->isBankUser() ? $viewer->currentFinancier() : null;
 
-        $query->where(function (QueryBuilder $wall) use ($brand, $ownSacco, $bank): void {
+        $rider = $viewer !== null && $viewer->isPassenger();
+
+        $query->where(function (QueryBuilder $wall) use ($brand, $ownSacco, $bank, $rider): void {
             $wall->where('saccos.kind', Sacco::KIND_SCHOOL);
-            if ($brand !== null && $brand !== '') {
+            if ($rider) {
+                // A passenger sees a matatu of ANY of our brands, as
+                // BrandScope::ridesAcrossBrands lets them everywhere else.
+                $wall->orWhereIn('vehicles.brand', array_keys(app(BrandRegistry::class)->all()));
+            } elseif ($brand !== null && $brand !== '') {
                 $wall->orWhere('vehicles.brand', $brand);
             }
             if ($ownSacco !== null) {
