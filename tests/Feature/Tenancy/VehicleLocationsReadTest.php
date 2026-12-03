@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Tenancy;
 
+use App\Models\User;
+use App\Models\Vehicle;
 use App\Models\VehicleLocation;
 use Laravel\Sanctum\Sanctum;
 use PHPUnit\Framework\Attributes\Test;
@@ -16,7 +18,7 @@ use Tests\Feature\Queues\QueueTestCase;
  */
 final class VehicleLocationsReadTest extends QueueTestCase
 {
-    /** @return array{0: \App\Models\User, 1: \App\Models\Vehicle, 2: \App\Models\Vehicle} */
+    /** @return array{0: User, 1: Vehicle, 2: Vehicle} */
     private function twoSaccosWithPositions(): array
     {
         $seat = $this->makeSeat();
@@ -112,7 +114,9 @@ final class VehicleLocationsReadTest extends QueueTestCase
         [$admin, $mine] = $this->twoSaccosWithPositions();
         Sanctum::actingAs($admin);
 
-        $future = now()->addMinute()->toIso8601String();
+        // Rows inside the live window are re-sent on every poll (their
+        // live/bookable verdict ages), so the cursor has to clear it.
+        $future = now()->addMinutes(3)->toIso8601String();
         $this->assertSame([], $this->getJson('/api/v1/auth/vehicle_locations?since='.urlencode($future))
             ->assertOk()->json('data'));
 
