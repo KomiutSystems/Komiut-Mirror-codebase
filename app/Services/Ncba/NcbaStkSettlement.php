@@ -64,14 +64,18 @@ class NcbaStkSettlement
 
         if ($status === 'SUCCESS') {
             [$vehicle, $amount] = StkPushSubject::of($push);
-            $this->asTheBus($vehicle);
-            app(MpesaPaymentsController::class)->applyStkResult($push, $vehicle?->brand, 0, $description, [
-                'amount' => $amount,
-                'transid' => $this->receipt($push, $vehicle, $amount),
-                // Nairobi wall-clock, as Daraja's TransactionDate is.
-                'transdate' => Carbon::now('Africa/Nairobi')->format('Y-m-d H:i:s'),
-                'phone' => (string) $push->phone,
-            ], ['source' => 'ncba_stk_query', 'TransactionID' => $push->checkout_request_id, 'answer' => $answer]);
+            $restore = $this->asTheBus($vehicle);
+            try {
+                app(MpesaPaymentsController::class)->applyStkResult($push, $vehicle?->brand, 0, $description, [
+                    'amount' => $amount,
+                    'transid' => $this->receipt($push, $vehicle, $amount),
+                    // Nairobi wall-clock, as Daraja's TransactionDate is.
+                    'transdate' => Carbon::now('Africa/Nairobi')->format('Y-m-d H:i:s'),
+                    'phone' => (string) $push->phone,
+                ], ['source' => 'ncba_stk_query', 'TransactionID' => $push->checkout_request_id, 'answer' => $answer]);
+            } finally {
+                $restore();
+            }
 
             return self::SETTLED;
         }
@@ -81,8 +85,12 @@ class NcbaStkSettlement
             // mean specific things on the status screen (1 is "insufficient
             // funds"). NCBA's own description is what the passenger is shown.
             [$vehicle] = StkPushSubject::of($push);
-            $this->asTheBus($vehicle);
-            app(MpesaPaymentsController::class)->applyStkResult($push, $vehicle?->brand, null, $description ?: 'Payment was not completed.', null, $answer);
+            $restore = $this->asTheBus($vehicle);
+            try {
+                app(MpesaPaymentsController::class)->applyStkResult($push, $vehicle?->brand, null, $description ?: 'Payment was not completed.', null, $answer);
+            } finally {
+                $restore();
+            }
 
             return self::FAILED;
         }
@@ -104,11 +112,21 @@ class NcbaStkSettlement
      * Settle under the BUS's brand, as CoopStkSettlement does. The poll job
      * carries the brand of whoever pushed, and a passenger on the other app
      * would otherwise settle a booking that brand cannot see.
+     *
+     * Returns the undo: payments:reconcile checks many pushes in one process
+     * and its later passes must not inherit the last bus's brand.
      */
-    private function asTheBus(?Vehicle $vehicle): void
+    private function asTheBus(?Vehicle $vehicle): \Closure
     {
+        $previous = Context::has('brand') ? (string) Context::get('brand') : null;
+
         $brand = filled($vehicle?->brand) ? app(BrandRegistry::class)->get((string) $vehicle->brand) : null;
         $brand !== null ? app(BrandContext::class)->apply($brand) : Context::forget('brand');
+
+        return static function () use ($previous): void {
+            $back = $previous === null ? null : app(BrandRegistry::class)->get($previous);
+            $back !== null ? app(BrandContext::class)->apply($back) : Context::forget('brand');
+        };
     }
 
     private function receipt(MpesaStkCallback $push, ?Vehicle $vehicle, float $amount): string

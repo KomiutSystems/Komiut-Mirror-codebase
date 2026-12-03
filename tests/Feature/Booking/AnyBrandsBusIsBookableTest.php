@@ -192,4 +192,24 @@ final class AnyBrandsBusIsBookableTest extends QueueTestCase
         $queues = $this->getJson('/api/v1/auth/book_a_ride/queues')->assertOk()->json('queues');
         $this->assertNotContains($w['queue']->id, array_column($queues, 'id'));
     }
+
+    #[Test]
+    public function the_seat_map_is_the_trips_own_bus_and_carries_no_money_fields(): void
+    {
+        $w = $this->liveOtherBrandBus();
+        $w['vehicle']->forceFill(['coop_till' => '01101233137021', 'financier' => 'coop-bank'])->save();
+        $elsewhere = $this->makeWorld()['vehicle'];
+        Sanctum::actingAs($this->passenger());
+
+        $seats = $this->getJson('/api/v1/auth/book_a_ride/seats?bus_id='.$w['vehicle']->id.'&id='.$w['queue']->id)
+            ->assertOk()->json('seats');
+        $this->assertSame('KDW 978G', $seats['plate']);
+        $this->assertNotEmpty($seats['seat']['seat_arrangements']);
+        foreach (['till_number', 'merchant_short_code', 'coop_till', 'ncba_till', 'financier', 'user_id', 'mpesa_payment_setting_id'] as $money) {
+            $this->assertArrayNotHasKey($money, $seats);
+        }
+
+        // Any other bus id against this trip is not a way to read that bus.
+        $this->getJson('/api/v1/auth/book_a_ride/seats?bus_id='.$elsewhere->id.'&id='.$w['queue']->id)->assertNotFound();
+    }
 }

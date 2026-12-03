@@ -19,6 +19,7 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Http;
 use Laravel\Sanctum\Sanctum;
+use Illuminate\Support\Facades\Context;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Queues\QueueTestCase;
 
@@ -290,5 +291,26 @@ final class NcbaStkPushTest extends QueueTestCase
         $this->postJson(self::PUSH, ['phone' => '0798881260', 'booking_id' => $booking->id])
             ->assertStatus(422)->assertJsonPath('error', 'This vehicle is not set up for M-Pesa payments yet.');
         Http::assertNothingSent();
+    }
+
+    #[Test]
+    public function settling_a_push_leaves_the_brand_as_it_found_it(): void
+    {
+        // payments:reconcile settles many pushes in one process, each as its
+        // own bus's brand; the next pass must not inherit the last bus's.
+        $this->fakeNcba(['status' => 'SUCCESS', 'description' => 'Success']);
+        $world = $this->ncbaWorld();
+        $world['vehicle']->forceFill(['brand' => 'testing'])->save();
+        $passenger = $this->passenger();
+        $booking = $this->unpaidBooking($world, $passenger, 150);
+        Sanctum::actingAs($passenger);
+        $this->postJson(self::PUSH, ['phone' => '0798881260', 'booking_id' => $booking->id])->assertOk();
+        $push = MpesaStkCallback::where('booking_id', $booking->id)->sole();
+
+        Context::forget('brand');
+        app(NcbaStkSettlement::class)->check($push);
+
+        $this->assertTrue((bool) $booking->fresh()->paid);
+        $this->assertFalse(Context::has('brand'), 'the bus brand must not outlive its settlement');
     }
 }

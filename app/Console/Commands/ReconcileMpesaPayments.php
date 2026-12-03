@@ -76,8 +76,12 @@ class ReconcileMpesaPayments extends Command
 
         // The banks first: their questions do not depend on Safaricom's, and a
         // slow Safaricom must never leave an NCBA or Co-op push to age out.
+        $brandAtStart = Context::has('brand') ? (string) Context::get('brand') : null;
         $this->reconcileNcba($now, $grace, $window);
         $this->reconcileCoop($now, $grace, $window);
+        // A bank pass settles each push as ITS bus's brand; none of that may
+        // carry into the Daraja pass, which must read every brand's bookings.
+        $brandAtStart === null ? Context::forget('brand') : Context::add('brand', $brandAtStart);
 
         $pending = MpesaStkCallback::query()
             ->whereNull('processed_at')
@@ -123,7 +127,8 @@ class ReconcileMpesaPayments extends Command
             }
 
             try {
-                $booking = Booking::find((int) $rec->booking_id);
+                // Unscoped: a booking on any brand's bus, whatever the run carries.
+                $booking = Booking::withoutGlobalScopes()->find((int) $rec->booking_id);
 
                 // Booking gone but a push referenced it → an unmatched payment.
                 if (! $booking) {
