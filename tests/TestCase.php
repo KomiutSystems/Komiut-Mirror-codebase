@@ -29,5 +29,8 @@ abstract class TestCase extends BaseTestCase
         ]]);
 
         $this->app->forgetInstance(BrandRegistry::class);
+
+        // Photo decode slots are per host; per process here, so parallel runs don't share them.
+        config(['boda.onboarding.decode_slot_dir' => sys_get_temp_dir().DIRECTORY_SEPARATOR.'boda-decode-'.getmypid()]);
     }
 }

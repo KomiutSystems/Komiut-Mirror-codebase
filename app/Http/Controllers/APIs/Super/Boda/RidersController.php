@@ -12,6 +12,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Boda\BodaRide;
 use App\Models\Boda\BodaRideOffer;
 use App\Models\Boda\BodaRider;
+use App\Models\User;
 use App\Services\Boda\Dispatcher;
 use App\Services\Boda\Presence;
 use App\Services\Boda\RiderLedger;
@@ -92,7 +93,7 @@ class RidersController extends Controller
      *
      * @urlParam id integer required Example: 4
      *
-     * @response {"rider": {"id": 4, "plate": "KMC001A", "status": "approved", "licence_number": "DL1234", "national_id": "30000001", "approved_by": 1, "presence": {"online": true, "fresh": true, "latitude": -1.2864, "longitude": 36.825, "heading": 90, "recorded_at": "2026-12-03T10:00:00+00:00"}, "balance": -45.0, "today": {"rides": 2, "gross": 400.0, "commission": 60.0, "net": 340.0}, "open_ride_id": null, "recent_rides": []}}
+     * @response {"rider": {"id": 4, "plate": "KMC001A", "status": "approved", "licence_number": "DL1234", "national_id": "*****001", "approved_by": 1, "presence": {"online": true, "fresh": true, "latitude": -1.2864, "longitude": 36.825, "heading": 90, "recorded_at": "2026-12-03T10:00:00+00:00"}, "balance": -45.0, "today": {"rides": 2, "gross": 400.0, "commission": 60.0, "net": 340.0}, "open_ride_id": null, "recent_rides": []}}
      * @response 404 {"error": "That rider was not found.", "reason": "not_found"}
      */
     public function show(int $id): JsonResponse
@@ -282,13 +283,35 @@ class RidersController extends Controller
 
         return BodaAdminView::rider($rider, $users, [(int) $rider->id => $balance]) + [
             'licence_number' => $rider->licence_number,
-            'national_id' => $rider->national_id,
+            'national_id' => $this->nationalId($rider),
             'approved_by' => $rider->approved_by,
             'presence' => BodaAdminView::presence($rider->presence),
             'today' => $ledger->today((int) $rider->id),
             'open_ride_id' => $this->openRideId($rider),
             'recent_rides' => BodaAdminView::rides($recent),
         ];
+    }
+
+    /** The ID number is KYC: in full (and audited) only for Review Boda, else its last 3 digits. */
+    private function nationalId(BodaRider $rider): ?string
+    {
+        $id = $rider->national_id;
+        if ($id === null || $id === '') {
+            return null;
+        }
+        $user = auth()->user();
+        if (! $user instanceof User || ! $user->checkPermissionTo('Review Boda')) {
+            return str_repeat('*', max(0, strlen($id) - 3)).substr($id, -3);
+        }
+
+        AuditLogger::record(
+            'boda.rider.national_id_viewed',
+            ['staff_id' => (int) $user->id],
+            subject: ['type' => 'boda_rider', 'id' => (string) $rider->id],
+            brand: $rider->brand,
+        );
+
+        return $id;
     }
 
     /** Plate (normalised), name, or phone by its last 9 digits so 07.. finds 2547... */

@@ -281,6 +281,11 @@ final class Dispatcher
         if (! $rider->isApproved()) {
             return DispatchResult::refused(403, 'Your rider account is not approved.', 'not_approved');
         }
+        // Re-read: a document may have lapsed since the offer went out.
+        $current = BodaRider::find($rider->id) ?? $rider;
+        if (! $current->readyToRide()) {
+            return DispatchResult::refused(403, 'Your licence and insurance must be verified and in date before you can ride.', 'not_ready_to_ride', ['missing' => $current->missingForRide()]);
+        }
 
         try {
             $ride = DB::transaction(function () use ($rider, $offer): BodaRide {
@@ -562,13 +567,13 @@ final class Dispatcher
     /**
      * boda:sweep. Ids first, then guarded per-ride calls.
      *
-     * @return array{advanced: int, no_rider: int, offline: int, abandoned: int, stale_trips: int}
+     * @return array{advanced: int, no_rider: int, offline: int, not_ready: int, abandoned: int, stale_trips: int}
      */
     public function sweep(): array
     {
         BodaRideOffer::expireOverdue();
         $now = now();
-        $out = ['advanced' => 0, 'no_rider' => 0, 'offline' => 0, 'abandoned' => 0, 'stale_trips' => 0];
+        $out = ['advanced' => 0, 'no_rider' => 0, 'offline' => 0, 'not_ready' => 0, 'abandoned' => 0, 'stale_trips' => 0];
 
         $stalled = BodaRide::where('status', RideStatus::Requested->value)
             ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('boda_ride_offers as o')
@@ -599,6 +604,12 @@ final class Dispatcher
             ->where('online', true)
             ->where(fn ($q) => $q->whereNull('recorded_at')
                 ->orWhere('recorded_at', '<', $now->copy()->subSeconds((int) config('boda.offline_after_seconds', 120))))
+            ->update(['online' => false, 'updated_at' => $now]);
+
+        // A document expired or was unverified (or the rider was suspended): off the map.
+        $out['not_ready'] = DB::table('boda_rider_presence')
+            ->where('online', true)
+            ->whereIn('rider_id', fn ($q) => BodaRider::whereNotReadyToRide($q->select('boda_riders.id')->from('boda_riders')))
             ->update(['online' => false, 'updated_at' => $now]);
 
         $abandoned = BodaRide::whereIn('status', [RideStatus::Accepted->value, RideStatus::Arrived->value])

@@ -232,7 +232,8 @@ final class BodaHardeningTest extends QueueTestCase
         $this->deleteJson('/api/v1/auth/account', ['phone' => $riderUser->phone])->assertOk();
 
         $rider->refresh();
-        $this->assertSame('DEL-'.$rider->id, $rider->national_id);
+        $this->assertNull($rider->national_id);
+        $this->assertNull($rider->national_id_hmac);
         $this->assertSame('DEL-'.$rider->id, $rider->licence_number);
         $this->assertSame('DEL-'.$rider->id, $rider->plate);
         $this->assertSame('suspended', $rider->status->value);

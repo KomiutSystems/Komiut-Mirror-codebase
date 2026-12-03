@@ -101,9 +101,11 @@ use App\Http\Controllers\APIs\Payments\WalletTopUpCallbackController;
 use App\Http\Controllers\APIs\Payments\StkStatusController;
 use App\Http\Controllers\APIs\Profile\ProfileUpdateController;
 use App\Http\Controllers\APIs\Sacco\SaccoDirectoryController;
+use App\Http\Controllers\APIs\Super\Boda\ApplicationsImageController;
 use App\Http\Controllers\Legal\LegalPagesController;
 use App\Http\Controllers\Services\SendFCMMessageController;
 use App\Http\Middleware\CheckAPIUserStatus;
+use App\Models\Boda\BodaApplication;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -436,6 +438,9 @@ $mobileApi = function ($router) {
     // investors). See MobileAuthController.
     Route::post('mobile/login', [MobileAuthController::class, 'login'])
         ->middleware('throttle:login');
+    // Boda rider applicants and rider sign-in: phone OTP, no account. Outside
+    // auth:sanctum and user_status_api on purpose; require, not require_once.
+    require base_path('routes/boda/onboarding.php');
     // Street onboarding, run by a marketing agent standing with the driver.
     // Necessarily pre-authentication — neither the driver nor (usually) their
     // SACCO has an account yet. Public and record-creating, hence throttled.
@@ -1102,6 +1107,14 @@ Route::get('lost-items/photo/{report}', [LostItemsController::class, 'photo'])
     ->middleware('signed')
     ->whereNumber('report')
     ->name('lost-items.photo');
+
+// A boda applicant's KYC photo for a staff <img>: no token or brand header, so
+// outside brand/auth and registered once. The relative signature names the
+// staff member; the controller re-checks Review Boda and logs every view.
+Route::get('boda-kyc/{application}/{key}', [ApplicationsImageController::class, 'show'])
+    ->whereUuid('application')
+    ->whereIn('key', BodaApplication::PHOTO_KEYS)
+    ->name('boda-kyc.image');
 
 foreach (['auth', 'v1/auth'] as $apiPrefix) {
     Route::middleware('brand')->prefix($apiPrefix)->group($mobileApi);

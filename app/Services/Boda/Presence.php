@@ -6,7 +6,6 @@ namespace App\Services\Boda;
 
 use App\Enums\Boda\OfferStatus;
 use App\Enums\Boda\RideClass;
-use App\Enums\Boda\RiderStatus;
 use App\Enums\Boda\RideStatus;
 use App\Events\Boda\BodaRiderMoved;
 use App\Models\Boda\BodaRideOffer;
@@ -81,7 +80,7 @@ final class Presence
     }
 
     /**
-     * Approved, online, fresh riders of the brand and class inside the radius,
+     * Ready-to-ride, online, fresh riders of the brand and class inside the radius,
      * with no open ride and no live offer, nearest first.
      *
      * @param  array<int, int>  $excludeRiderIds
@@ -108,7 +107,8 @@ final class Presence
             ->join('users as u', 'u.id', '=', 'r.user_id')
             ->where('r.brand', $brand)
             ->where('r.class', $class->value)
-            ->where('r.status', RiderStatus::Approved->value)
+            // Ready to ride: approved, documents verified and in date (checked here, in SQL).
+            ->tap(fn ($q) => BodaRider::whereReadyToRide($q, 'r'))
             ->where('u.status', true)
             ->whereNull('u.deleted_at')
             ->where('p.online', true)

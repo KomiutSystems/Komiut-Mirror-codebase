@@ -42,6 +42,10 @@ RUN { \
       # Form-encoded input only (JSON bodies are not affected); limits how much
       # one request can make PHP build while parsing it (CVE-2026-109618).
       echo 'max_input_nesting_level=32'; \
+      # PHP's built-in upload_max_filesize is 2M (no php.ini is loaded), which
+      # refuses most phone photos; boda KYC photos go up to 7 MB. Matches nginx.
+      echo 'upload_max_filesize=8M'; \
+      echo 'post_max_size=8M'; \
     } > /usr/local/etc/php/conf.d/hardening.ini \
     # Recycle each php-fpm worker after 500 requests, so state left behind by
     # one request cannot live on in that worker indefinitely (CVE-2026-109619

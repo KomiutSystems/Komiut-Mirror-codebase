@@ -41,4 +41,7 @@ enum NotificationType: string
 
     // Boda ride-hailing; referenceId is the boda ride id.
     case Ride = 'ride';
+
+    // A boda rider application changed; referenceId is the application uuid.
+    case BodaApplicationUpdated = 'boda_application_updated';
 }

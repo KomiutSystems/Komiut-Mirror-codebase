@@ -56,6 +56,21 @@ return [
             'throw' => false,
         ],
 
+        // Boda KYC photos (encrypted blobs). s3 in prod via the instance role, no keys; local is never served.
+        'boda_kyc' => env('BODA_KYC_DISK', 'local') === 's3' ? [
+            'driver' => 's3',
+            'bucket' => env('BODA_KYC_BUCKET'),
+            'region' => env('BODA_KYC_REGION', 'eu-central-1'),
+            'visibility' => 'private',
+            'throw' => true,
+        ] : [
+            'driver' => 'local',
+            'root' => storage_path('app/private/boda-kyc'),
+            'visibility' => 'private',
+            'serve' => false,
+            'throw' => true,
+        ],
+
     ],
 
     /*

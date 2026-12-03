@@ -10,7 +10,6 @@ use Illuminate\Support\Facades\Route;
 $bodaWrite = ['auth:sanctum', 'user_status_api', 'idempotent'];
 
 Route::get('boda/rider/me', [RiderController::class, 'me'])->middleware('auth:sanctum');
-Route::post('boda/rider/apply', [RiderController::class, 'apply'])->middleware($bodaWrite);
 Route::post('boda/rider/online', [RiderController::class, 'online'])->middleware('auth:sanctum');
 Route::post('boda/rider/offline', [RiderController::class, 'offline'])->middleware('auth:sanctum');
 // Pings every few seconds: own bucket, off the shared 60/min api limiter.

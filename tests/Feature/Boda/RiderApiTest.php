@@ -8,7 +8,6 @@ use App\Enums\Boda\OfferStatus;
 use App\Enums\Boda\RideStatus;
 use App\Events\Boda\BodaRiderMoved;
 use App\Models\Boda\BodaRating;
-use App\Models\Boda\BodaRide;
 use App\Models\Boda\BodaRideOffer;
 use App\Models\Boda\BodaRider;
 use App\Models\Boda\BodaRiderLedgerEntry;
@@ -16,6 +15,7 @@ use App\Models\Boda\BodaRiderPresence;
 use App\Models\User;
 use App\Services\Boda\RiderLedger;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Event;
 use Laravel\Sanctum\Sanctum;
@@ -23,7 +23,7 @@ use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Queues\QueueTestCase;
 
 /**
- * The rider app's API (2026-12-03): apply, go online, ping, take offers and
+ * The rider app's API (2026-12-03): go online, ping, take offers and
  * run the trip. The rider is always the caller's own profile; another
  * rider's offer or ride is a 404.
  */
@@ -45,19 +45,6 @@ final class RiderApiTest extends QueueTestCase
         Context::add('brand', 'testing');
     }
 
-    /** @return array<string, string> */
-    private function application(array $over = []): array
-    {
-        return array_merge([
-            'plate' => 'kmca 123a',
-            'licence_number' => 'DL998877',
-            'national_id' => '31234567',
-            'bike_make' => 'Honda',
-            'bike_model' => 'Ace 125',
-            'bike_color' => 'Red',
-        ], $over);
-    }
-
     /** A requested ride with a pending offer to $rider, inserted directly. */
     private function offerTo(BodaRider $rider, ?User $passenger = null): BodaRideOffer
     {
@@ -76,7 +63,7 @@ final class RiderApiTest extends QueueTestCase
         ]);
     }
 
-    // ---- profile and application ----
+    // ---- profile ----
 
     #[Test]
     public function me_for_someone_who_never_applied_has_a_null_rider(): void
@@ -88,96 +75,6 @@ final class RiderApiTest extends QueueTestCase
             ->assertJsonPath('rider', null)
             ->assertJsonPath('open_ride', null)
             ->assertJsonPath('offer', null);
-    }
-
-    #[Test]
-    public function applying_files_a_pending_application_with_a_normalised_plate(): void
-    {
-        $user = $this->makePassenger();
-        $this->actAs($user);
-
-        $r = $this->postJson(self::BASE.'/apply', $this->application())
-            ->assertCreated()
-            ->assertJsonPath('rider.status', 'pending')
-            ->assertJsonPath('rider.plate', 'KMCA123A')
-            ->assertJsonPath('rider.online', false)
-            ->assertJsonPath('rider.bike.make', 'Honda');
-
-        $this->assertArrayNotHasKey('national_id', $r->json('rider'));
-        $rider = BodaRider::where('user_id', $user->id)->firstOrFail();
-        $this->assertSame('testing', $rider->brand);
-        $this->assertSame('31234567', $rider->national_id);
-        $this->assertSame((int) $rider->id, $r->json('rider.id'));
-
-        $this->getJson(self::BASE.'/me')->assertOk()->assertJsonPath('rider.status', 'pending')->assertJsonPath('balance', self::money(0.0));
-    }
-
-    #[Test]
-    public function a_second_application_is_refused_unless_the_first_was_rejected(): void
-    {
-        foreach (['pending', 'approved', 'suspended'] as $status) {
-            $rider = $this->makeRider(null, $status);
-            $this->actAs($rider);
-
-            $this->postJson(self::BASE.'/apply', $this->application(['plate' => 'KDA '.$rider->id.'B']))
-                ->assertStatus(409)
-                ->assertJsonPath('reason', 'already_applied')
-                ->assertJsonPath('status', $status);
-        }
-    }
-
-    #[Test]
-    public function a_rejected_rider_can_apply_again_and_goes_back_to_pending(): void
-    {
-        $rider = $this->makeRider(null, 'rejected', ['status_reason' => 'Blurry licence']);
-        $this->actAs($rider);
-
-        $this->postJson(self::BASE.'/apply', $this->application(['plate' => 'KMDD 777Z']))
-            ->assertCreated()
-            ->assertJsonPath('rider.id', (int) $rider->id)
-            ->assertJsonPath('rider.status', 'pending')
-            ->assertJsonPath('rider.status_reason', null)
-            ->assertJsonPath('rider.plate', 'KMDD777Z');
-
-        $this->assertSame(1, BodaRider::where('user_id', $rider->user_id)->count());
-    }
-
-    #[Test]
-    public function a_plate_already_registered_to_another_rider_is_refused(): void
-    {
-        $taken = $this->makeRider();
-        $this->actAs($this->makePassenger());
-
-        // Same plate, different spacing and case.
-        $spaced = strtolower(substr($taken->plate, 0, 3).'-'.substr($taken->plate, 3));
-        $this->postJson(self::BASE.'/apply', $this->application(['plate' => $spaced]))
-            ->assertStatus(422)
-            ->assertJsonPath('reason', 'plate_taken');
-
-        // A rejected rider keeping their own plate is not "taken".
-        $rejected = $this->makeRider(null, 'rejected');
-        $this->actAs($rejected);
-        $this->postJson(self::BASE.'/apply', $this->application(['plate' => $rejected->plate]))->assertCreated();
-    }
-
-    #[Test]
-    public function an_incomplete_application_is_a_validation_error(): void
-    {
-        $this->actAs($this->makePassenger());
-
-        $this->postJson(self::BASE.'/apply', [])
-            ->assertStatus(400)
-            ->assertJsonStructure(['errors' => ['plate', 'licence_number', 'national_id']]);
-
-        $this->postJson(self::BASE.'/apply', $this->application(['plate' => '- -']))
-            ->assertStatus(400)
-            ->assertJsonStructure(['errors' => ['plate']]);
-
-        $this->postJson(self::BASE.'/apply', $this->application(['national_id' => str_repeat('9', 21)]))
-            ->assertStatus(400)
-            ->assertJsonStructure(['errors' => ['national_id']]);
-
-        $this->assertSame(0, BodaRider::count());
     }
 
     #[Test]
@@ -212,7 +109,7 @@ final class RiderApiTest extends QueueTestCase
     // ---- who may do what ----
 
     #[Test]
-    public function someone_who_is_not_a_rider_is_refused_everywhere_but_apply_and_me(): void
+    public function someone_who_is_not_a_rider_is_refused_everywhere_but_me(): void
     {
         $this->actAs($this->makePassenger());
 
@@ -348,8 +245,8 @@ final class RiderApiTest extends QueueTestCase
     {
         $route = app('router')->getRoutes()->match(Request::create(self::BASE.'/location', 'POST'));
         $middleware = app('router')->gatherRouteMiddleware($route);
-        $this->assertContains(\Illuminate\Routing\Middleware\ThrottleRequests::class.':30,1,boda-ping', $middleware);
-        $this->assertNotContains(\Illuminate\Routing\Middleware\ThrottleRequests::class.':api', $middleware);
+        $this->assertContains(ThrottleRequests::class.':30,1,boda-ping', $middleware);
+        $this->assertNotContains(ThrottleRequests::class.':api', $middleware);
 
         $rider = $this->makeRider();
         $this->actAs($rider);

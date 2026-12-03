@@ -6,14 +6,13 @@ namespace App\Http\Controllers\APIs\Boda;
 
 use App\Enums\Boda\RiderStatus;
 use App\Http\Controllers\Controller;
+use App\Models\Boda\BodaRide;
 use App\Models\Boda\BodaRider;
 use App\Models\Boda\BodaRiderLedgerEntry;
-use App\Models\Boda\BodaRide;
 use App\Services\Boda\Dispatcher;
 use App\Services\Boda\Presence;
-use App\Services\Boda\RideView;
 use App\Services\Boda\RiderLedger;
-use Illuminate\Database\UniqueConstraintViolationException;
+use App\Services\Boda\RideView;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -22,8 +21,8 @@ use Illuminate\Support\Facades\Validator;
 /**
  * @group Boda — rider
  *
- * A rider is an ordinary account with a boda_riders profile: apply once, ops
- * approve, then go online and take offers. The rider is always the caller's
+ * A rider is an ordinary account with a boda_riders profile, created when
+ * staff approve an onboarding application; then go online and take offers. The rider is always the caller's
  * own profile, never an id from the request. v1 is cash only: the rider
  * collects the fare and owes the platform its commission (earnings).
  */
@@ -66,16 +65,19 @@ class RiderController extends Controller
      *
      * The home screen's one call: profile, what I owe or am owed, my open ride
      * and my live offer. `rider` is null when the caller has never applied.
+     * `ready_to_ride` is false until approved with a verified, in-date licence
+     * and insurance; `missing` says what is lacking (not_approved, licence,
+     * licence_expired, insurance, insurance_expired).
      *
      * @authenticated
      *
-     * @response 200 {"rider": {"id": 4, "status": "approved", "status_reason": null, "class": "boda", "plate": "KMCA123A", "bike": {"make": "Honda", "model": "Ace 125", "color": "Red"}, "rating": 4.8, "rating_count": 12, "online": true, "latitude": -1.2864, "longitude": 36.825, "recorded_at": "2026-12-03T10:00:00+00:00", "approved_at": "2026-12-01T09:00:00+00:00"}, "balance": -90.0, "open_ride": null, "offer": null}
+     * @response 200 {"rider": {"id": 4, "status": "approved", "status_reason": null, "class": "boda", "plate": "KMCA123A", "bike": {"make": "Honda", "model": "Ace 125", "color": "Red"}, "rating": 4.8, "rating_count": 12, "online": true, "latitude": -1.2864, "longitude": 36.825, "recorded_at": "2026-12-03T10:00:00+00:00", "approved_at": "2026-12-01T09:00:00+00:00"}, "balance": -90.0, "open_ride": null, "offer": null, "ready_to_ride": true, "missing": []}
      */
     public function me(): JsonResponse
     {
         $rider = BodaRider::where('user_id', (int) auth()->id())->with('presence')->first();
         if ($rider === null) {
-            return response()->json(['rider' => null, 'balance' => 0.0, 'open_ride' => null, 'offer' => null]);
+            return response()->json(['rider' => null, 'balance' => 0.0, 'open_ride' => null, 'offer' => null, 'ready_to_ride' => false, 'missing' => []]);
         }
 
         $openId = $this->presence->openRideIdFor($rider);
@@ -87,99 +89,16 @@ class RiderController extends Controller
             'balance' => $this->ledger->balance((int) $rider->id),
             'open_ride' => $open !== null ? RideView::forRider($open) : null,
             'offer' => $offer !== null ? RideView::offer($offer) : null,
+            'ready_to_ride' => $rider->readyToRide(),
+            'missing' => $rider->missingForRide(),
         ]);
-    }
-
-    /**
-     * Apply to ride
-     *
-     * Files a rider application (pending until ops approve it). Allowed once;
-     * again only after a rejection. The plate is stored as uppercase letters
-     * and digits, and one plate belongs to one rider.
-     *
-     * @authenticated
-     *
-     * @bodyParam plate string required The bike's number plate. Example: KMCA 123A
-     * @bodyParam licence_number string required Riding licence number. Example: DL1234567
-     * @bodyParam national_id string required Example: 30123456
-     * @bodyParam bike_make string Example: Honda
-     * @bodyParam bike_model string Example: Ace 125
-     * @bodyParam bike_color string Example: Red
-     *
-     * @response 201 {"rider": {"id": 4, "status": "pending", "status_reason": null, "class": "boda", "plate": "KMCA123A", "bike": {"make": "Honda", "model": "Ace 125", "color": "Red"}, "rating": null, "rating_count": 0, "online": false, "latitude": null, "longitude": null, "recorded_at": null, "approved_at": null}}
-     * @response 409 {"error": "You have already applied to ride.", "reason": "already_applied", "status": "pending"}
-     * @response 422 {"error": "That plate is already registered to another rider.", "reason": "plate_taken"}
-     */
-    public function apply(Request $request): JsonResponse
-    {
-        $v = Validator::make($request->all(), [
-            'plate' => 'required|string|max:40',
-            'licence_number' => 'required|string|max:40',
-            'national_id' => 'required|string|max:20',
-            'bike_make' => 'nullable|string|max:60',
-            'bike_model' => 'nullable|string|max:60',
-            'bike_color' => 'nullable|string|max:30',
-        ]);
-        $plate = BodaRider::normalisePlate((string) $request->input('plate', ''));
-        $v->after(function ($v) use ($plate): void {
-            if ($v->errors()->has('plate')) {
-                return;
-            }
-            if (strlen($plate) < 2 || strlen($plate) > 20) {
-                $v->errors()->add('plate', 'Enter the bike\'s number plate.');
-            }
-        });
-        if ($v->fails()) {
-            return response()->json(['errors' => $v->messages()], 400);
-        }
-
-        $userId = (int) auth()->id();
-        $mine = BodaRider::where('user_id', $userId)->first();
-        if ($mine !== null && $mine->status !== RiderStatus::Rejected) {
-            return $this->alreadyApplied($mine);
-        }
-        if (BodaRider::where('plate', $plate)->where('user_id', '!=', $userId)->exists()) {
-            return $this->plateTaken();
-        }
-
-        $values = [
-            'plate' => $plate,
-            'licence_number' => trim((string) $request->input('licence_number')),
-            'national_id' => trim((string) $request->input('national_id')),
-            'bike_make' => $this->text($request->input('bike_make')),
-            'bike_model' => $this->text($request->input('bike_model')),
-            'bike_color' => $this->text($request->input('bike_color')),
-            'status' => RiderStatus::Pending->value,
-            'status_reason' => null,
-            'approved_at' => null,
-            'approved_by' => null,
-        ];
-
-        try {
-            if ($mine !== null) {
-                // Re-apply after a rejection: guarded so a concurrent approval isn't overwritten.
-                $updated = BodaRider::whereKey($mine->id)->where('status', RiderStatus::Rejected->value)->update($values + ['updated_at' => now()]);
-                if ($updated !== 1) {
-                    return $this->alreadyApplied($mine->refresh());
-                }
-                $rider = $mine->refresh();
-            } else {
-                $rider = BodaRider::create($values + ['user_id' => $userId, 'class' => 'boda']);
-            }
-        } catch (UniqueConstraintViolationException) {
-            // A race: either this user applied twice at once, or the plate was just taken.
-            $existing = $mine === null ? BodaRider::where('user_id', $userId)->first() : null;
-
-            return $existing !== null ? $this->alreadyApplied($existing) : $this->plateTaken();
-        }
-
-        return response()->json(['rider' => RideView::rider($rider->load('presence'))], 201);
     }
 
     /**
      * Go online
      *
-     * Approved riders only. Starts receiving ride offers near this position.
+     * Ready riders only (approved, licence and insurance verified and in
+     * date). Starts receiving ride offers near this position.
      *
      * @authenticated
      *
@@ -188,12 +107,20 @@ class RiderController extends Controller
      *
      * @response 200 {"rider": {"id": 4, "status": "approved", "online": true, "latitude": -1.2864, "longitude": 36.825, "recorded_at": "2026-12-03T10:00:00+00:00"}}
      * @response 403 {"error": "Your rider application is still being reviewed.", "reason": "not_approved", "status": "pending"}
+     * @response 403 {"error": "Your licence and insurance must be verified and in date before you can go online.", "reason": "not_ready_to_ride", "missing": ["insurance"]}
      */
     public function online(Request $request): JsonResponse
     {
         [$rider, $error] = self::resolveRider(true);
         if ($error !== null) {
             return $error;
+        }
+        if (! $rider->readyToRide()) {
+            return response()->json([
+                'error' => 'Your licence and insurance must be verified and in date before you can go online.',
+                'reason' => 'not_ready_to_ride',
+                'missing' => $rider->missingForRide(),
+            ], 403);
         }
 
         $v = Validator::make($request->all(), $this->positionRules());
@@ -320,24 +247,5 @@ class RiderController extends Controller
             'latitude' => 'required|numeric|between:-90,90',
             'longitude' => 'required|numeric|between:-180,180',
         ];
-    }
-
-    private function alreadyApplied(BodaRider $rider): JsonResponse
-    {
-        return response()->json([
-            'error' => 'You have already applied to ride.',
-            'reason' => 'already_applied',
-            'status' => $rider->status->value,
-        ], 409);
-    }
-
-    private function plateTaken(): JsonResponse
-    {
-        return response()->json(['error' => 'That plate is already registered to another rider.', 'reason' => 'plate_taken'], 422);
-    }
-
-    private function text(mixed $value): ?string
-    {
-        return is_string($value) && trim($value) !== '' ? trim($value) : null;
     }
 }
