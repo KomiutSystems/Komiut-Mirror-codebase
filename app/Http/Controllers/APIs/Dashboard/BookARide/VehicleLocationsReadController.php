@@ -6,6 +6,8 @@ namespace App\Http\Controllers\APIs\Dashboard\BookARide;
 
 use App\Http\Controllers\Controller;
 use App\Models\VehicleLocation;
+use App\Services\Location\Bookability;
+use App\Services\Location\VehicleLocationService;
 use App\Services\School\SchoolBuses;
 use App\Services\Sql\LikeSql;
 use App\Services\Sql\PlateSql;
@@ -115,19 +117,43 @@ final class VehicleLocationsReadController extends Controller
 
         $rows = $query->orderByDesc('recorded_at')->limit(1000)->get();
 
+        // Judged here, by the server clock, with the passenger list's own
+        // rule (Bookability): the map used to mirror FRESH_SECONDS client-side
+        // and could not see "live but on no route" at all.
+        $fresh = now()->subSeconds(VehicleLocationService::FRESH_SECONDS);
+        $isLive = fn (VehicleLocation $row): bool => (bool) $row->broadcasting
+            && $row->recorded_at !== null && $row->recorded_at->gte($fresh);
+        $whyNot = Bookability::forLiveVehicles($rows->filter($isLive)->pluck('vehicle_id')->all());
+
         return response()->json([
-            'data' => $rows->map(fn (VehicleLocation $row): array => [
-                'vehicle_id' => $row->vehicle_id,
-                'plate' => $row->vehicle?->plate,
-                'fleet_no' => $row->vehicle?->fleet_no,
-                'latitude' => $row->latitude,
-                'longitude' => $row->longitude,
-                'heading' => $row->heading,
-                'broadcasting' => $row->broadcasting,
-                'route_id' => $row->route_id,
-                'queue_id' => $row->queue_id,
-                'recorded_at' => $row->recorded_at?->toIso8601String(),
-            ])->values()->all(),
+            'data' => $rows->map(function (VehicleLocation $row) use ($isLive, $whyNot): array {
+                $live = $isLive($row);
+                $reason = match (true) {
+                    ! $row->broadcasting => Bookability::OFFLINE,
+                    ! $live => Bookability::STALE_FIX,
+                    // null means bookable, so not ??
+                    default => array_key_exists((int) $row->vehicle_id, $whyNot) ? $whyNot[(int) $row->vehicle_id] : Bookability::NO_ROUTE,
+                };
+
+                return [
+                    'vehicle_id' => $row->vehicle_id,
+                    'plate' => $row->vehicle?->plate,
+                    'fleet_no' => $row->vehicle?->fleet_no,
+                    'latitude' => $row->latitude,
+                    'longitude' => $row->longitude,
+                    'heading' => $row->heading,
+                    'broadcasting' => $row->broadcasting,
+                    'route_id' => $row->route_id,
+                    'queue_id' => $row->queue_id,
+                    'recorded_at' => $row->recorded_at?->toIso8601String(),
+                    // Broadcasting with a fix inside FRESH_SECONDS: draw it as here now.
+                    'live' => $live,
+                    // A passenger searching its route can find and book it.
+                    'bookable' => $reason === null,
+                    // offline | stale_fix | school_bus | no_route, null when bookable.
+                    'reason' => $reason,
+                ];
+            })->values()->all(),
             // Echo back so the map can pass it straight to the next poll.
             'polled_at' => now()->toIso8601String(),
         ]);

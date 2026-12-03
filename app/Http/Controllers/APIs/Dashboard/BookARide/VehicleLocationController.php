@@ -8,6 +8,7 @@ use App\Models\Queue;
 use App\Models\VehicleUser;
 use App\Services\Booking\ArrivalAlerts;
 use App\Services\Booking\BookingCancellation;
+use App\Services\Location\Bookability;
 use App\Services\Location\VehicleLocationService;
 use App\Services\School\SchoolBuses;
 use Illuminate\Http\Request;
@@ -193,11 +194,7 @@ class VehicleLocationController extends Controller
             return [false, 'school_bus'];
         }
 
-        $openRun = Queue::withoutGlobalScopes()
-            ->live()
-            ->where('vehicle_id', $vehicleId)
-            ->whereHas('queue_status', fn ($q) => $q->whereIn('status', ['Active', 'Pending']))
-            ->exists();
+        $openRun = Bookability::openRuns()->where('vehicle_id', $vehicleId)->exists();
         if ($openRun) {
             return [true, null];
         }
