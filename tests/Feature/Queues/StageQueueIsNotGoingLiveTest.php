@@ -76,15 +76,15 @@ final class StageQueueIsNotGoingLiveTest extends QueueTestCase
         Sanctum::actingAs($world['driver']);
         $stage = $this->joinStage($world);
 
-        // Broadcasting with no route chosen: on the map, offered to nobody.
+        // No route chosen: refused, not put on the map.
         $this->postJson(self::PING, ['latitude' => -1.28, 'longitude' => 36.82])
-            ->assertStatus(202)
-            ->assertJsonPath('queue_id', null);
+            ->assertStatus(422)
+            ->assertJsonPath('reason', 'route_required');
 
-        // Even naming the stage queue does not make it a trip.
+        // Naming the stage queue is not naming a route.
         $this->postJson(self::PING, ['latitude' => -1.28, 'longitude' => 36.82, 'queue_id' => $stage->id])
-            ->assertStatus(202)
-            ->assertJsonPath('queue_id', null);
+            ->assertStatus(422)
+            ->assertJsonPath('reason', 'route_required');
 
         Sanctum::actingAs($this->makeUser());
         $this->assertSame([], $this->listed($world));

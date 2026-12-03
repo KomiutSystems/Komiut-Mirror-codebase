@@ -43,12 +43,13 @@ class VehicleLocationController extends Controller
      *   (`queue_id` in the response), later pings on the same route reuse it,
      *   and a ping on a different route is a change of route. Send it on every
      *   ping while live. A stage queue never supplies one -- being in a stage's
-     *   line is not being live. Example: 1973
+     *   line is not being live. Required unless the bus is already on a live
+     *   run: no bus (school buses too) broadcasts without a route. Example: 1973
      * @bodyParam latitude number required Current latitude. Example: -1.2833
      * @bodyParam longitude number required Current longitude. Example: 36.8167
      *
      * @response 202 {"status": "broadcasting", "heading": 74, "queue_id": 7, "live": true, "bookable": true, "reason": null, "message": null}
-     * @response 202 {"status": "broadcasting", "heading": 74, "queue_id": null, "live": true, "bookable": false, "reason": "no_route", "message": "You are on the map, but passengers cannot book you. Choose the route you are driving to go live."}
+     * @response 422 {"error": "Choose the route you are driving to go live.", "reason": "route_required"}
      * @response 400 {"errors": {"route_id": ["The selected route id is invalid."]}}
      * @response 403 {"error": "You do not crew this vehicle."}
      * @response 403 {"error": "You have no active vehicle assignment."}
@@ -113,6 +114,19 @@ class VehicleLocationController extends Controller
         // An ended run is not one either: a phone still naming it after the
         // trip ended must not keep the bus on it.
         $run = $queue !== null && $queue->isLive() && ! BookingCancellation::isTripOver($queue) ? $queue : null;
+
+        // No route, no broadcast (school buses too): the route comes from
+        // route_id, the live run the ping names, or the bus's own open live
+        // run (an app naming a stale queue). Otherwise nothing is written.
+        if ($run === null && ! $request->filled('route_id')) {
+            $run = $this->currentLiveRun($vehicleId);
+        }
+        if ($run === null && ! $request->filled('route_id')) {
+            return response()->json([
+                'error' => 'Choose the route you are driving to go live.',
+                'reason' => 'route_required',
+            ], 422);
+        }
 
         $location = $service->update(
             $vehicleId,

@@ -163,11 +163,13 @@ final class RetriesAreSafeTest extends QueueTestCase
     public function a_fix_from_the_future_is_clamped_to_now(): void
     {
         // A phone with a wrong clock must not be "live" for an hour after it stops.
+        $this->makeQueueStatus('Active', 'Active');
         $world = $this->makeWorld();
         Sanctum::actingAs($this->crew($world));
 
         $this->postJson('/api/v1/auth/book_a_ride/location', [
-            'latitude' => -1.20, 'longitude' => 36.93, 'fixed_at' => now()->addHour()->toIso8601String(),
+            'latitude' => -1.20, 'longitude' => 36.93, 'route_id' => $world['route']->id,
+            'fixed_at' => now()->addHour()->toIso8601String(),
         ])->assertStatus(202);
 
         $row = VehicleLocation::where('vehicle_id', $world['vehicle']->id)->first();
