@@ -38,4 +38,7 @@ enum NotificationType: string
     // app works out itself; docs/school-bus-tracking.md). Kept so the
     // notification rows already stored with this type still read back.
     case BusApproaching = 'bus_approaching';
+
+    // Boda ride-hailing; referenceId is the boda ride id.
+    case Ride = 'ride';
 }

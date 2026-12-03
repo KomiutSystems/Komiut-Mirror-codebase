@@ -143,6 +143,8 @@ class Kernel extends ConsoleKernel
         $schedule->command('payments:pull --hours=3 --write')->hourlyAt(20)->withoutOverlapping()->onOneServer()
             ->when(fn () => (bool) config('services.mpesa_pull.scheduled'));
         $schedule->command('bookings:release-expired')->everyMinute()->withoutOverlapping()->onOneServer();
+        // Boda: advance stalled dispatch, end stale searches, offline silent riders, cancel abandoned rides.
+        $schedule->command('boda:sweep')->everyMinute()->withoutOverlapping()->onOneServer();
         // A not-boarded refund that failed mid-request (ledger error, a deploy
         // rolling the container) is cancelled-with-no-refund forever unless
         // something retries it. This does, on the persisted cancellation reason.

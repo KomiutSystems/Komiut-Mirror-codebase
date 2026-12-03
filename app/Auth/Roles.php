@@ -195,6 +195,8 @@ final class Roles
         // permission on purpose -- seeing the float and adjusting a stranger's
         // balance are not the same authority.
         'Manage Wallet Float',
+        // Boda ride-hailing console: riders, rides, tariff, rider ledger.
+        'View Boda', 'Manage Boda',
     ];
 
     /** Roles a SACCO admin may assign to their own staff (never platform roles). */
