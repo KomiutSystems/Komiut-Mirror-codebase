@@ -119,3 +119,25 @@ Broadcast::channel('sacco.{saccoId}', function ($user, int $saccoId) {
 
     return true;
 });
+
+/*
+ * One boda ride: its passenger, or the user of the rider assigned to it.
+ * Query builder for the reason the trip channel documents (no brand context).
+ */
+Broadcast::channel('boda.ride.{rideId}', function ($user, int $rideId) {
+    $ride = \Illuminate\Support\Facades\DB::table('boda_rides')->where('id', $rideId)->first(['passenger_id', 'rider_id']);
+    if ($ride === null) {
+        return false;
+    }
+    if ((int) $ride->passenger_id === (int) $user->id) {
+        return true;
+    }
+
+    return $ride->rider_id !== null
+        && (int) \Illuminate\Support\Facades\DB::table('boda_riders')->where('id', $ride->rider_id)->value('user_id') === (int) $user->id;
+});
+
+// The rider's live position (during the trip, also the passenger's): the passenger only.
+Broadcast::channel('boda.ride.{rideId}.passenger', function ($user, int $rideId) {
+    return (int) \Illuminate\Support\Facades\DB::table('boda_rides')->where('id', $rideId)->value('passenger_id') === (int) $user->id;
+});

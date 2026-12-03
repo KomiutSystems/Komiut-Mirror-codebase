@@ -1084,6 +1084,11 @@ $mobileApi = function ($router) {
         Route::post('profile/change_password', [ProfileAPIController::class, 'changePassword']);
         Route::post('profile/upload_picture', [ProfileAPIController::class, 'uploadProfilePicture']);
 
+        // Boda ride-hailing (passenger + rider). require, not require_once: this
+        // closure runs once per prefix (auth, v1/auth). No ->name() in these files.
+        require base_path('routes/boda/passenger.php');
+        require base_path('routes/boda/rider.php');
+
         Route::post('user', [AuthController::class, 'user']); // ->middleware(CheckAPIUserStatus::class);
     });
     Route::post('logout', [AuthController::class, 'logout']);

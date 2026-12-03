@@ -1,0 +1,38 @@
+<?php
+
+declare(strict_types=1);
+
+/*
+| Super-admin boda domain routes. Prefix + middleware (brand, auth:sanctum,
+| super) come from routes/api.php. Reads: permission:View Boda. Writes:
+| permission:Manage Boda + throttle:30,1.
+*/
+
+use App\Http\Controllers\APIs\Super\Boda\LedgerController;
+use App\Http\Controllers\APIs\Super\Boda\RidersController;
+use App\Http\Controllers\APIs\Super\Boda\RidesController;
+use App\Http\Controllers\APIs\Super\Boda\TariffController;
+use Illuminate\Support\Facades\Route;
+
+Route::middleware('permission:View Boda')->group(function (): void {
+    Route::get('boda/riders', [RidersController::class, 'index']);
+    Route::get('boda/riders/{id}', [RidersController::class, 'show'])->whereNumber('id');
+    Route::get('boda/rides', [RidesController::class, 'index']);
+    Route::get('boda/rides/{id}', [RidesController::class, 'show'])->whereNumber('id');
+    Route::get('boda/tariff', [TariffController::class, 'show']);
+    Route::get('boda/ledger', [LedgerController::class, 'index']);
+});
+
+// Vetting, pricing and money: audited, and nothing legitimate needs them in bulk.
+Route::middleware(['permission:Manage Boda', 'throttle:30,1'])->group(function (): void {
+    Route::post('boda/riders/{id}/approve', [RidersController::class, 'approve'])->whereNumber('id');
+    Route::post('boda/riders/{id}/reject', [RidersController::class, 'reject'])->whereNumber('id');
+    Route::post('boda/riders/{id}/suspend', [RidersController::class, 'suspend'])->whereNumber('id');
+    Route::post('boda/riders/{id}/reinstate', [RidersController::class, 'reinstate'])->whereNumber('id');
+    Route::put('boda/tariff', [TariffController::class, 'update']);
+    Route::post('boda/riders/{id}/payouts', [LedgerController::class, 'payout'])->whereNumber('id');
+    Route::post('boda/riders/{id}/adjustments', [LedgerController::class, 'adjust'])->whereNumber('id');
+    // A ride the app left open (e.g. in_progress, rider gone): closed by ops.
+    Route::post('boda/rides/{id}/cancel', [RidesController::class, 'cancel'])->whereNumber('id');
+    Route::post('boda/rides/{id}/complete', [RidesController::class, 'complete'])->whereNumber('id');
+});

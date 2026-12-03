@@ -9,6 +9,7 @@ use App\Http\Controllers\Controller;
 use App\Models\FirebaseToken;
 use App\Models\User;
 use App\Services\Auth\TokenPair;
+use App\Services\Boda\AccountDeletion as BodaAccountDeletion;
 use App\Services\Platform\AuditLogger;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -25,8 +26,9 @@ use Illuminate\Support\Str;
  *
  *   LEAVES   every field that identifies a person -- names, phone, email,
  *            national id, date of birth, the social-login identity, the
- *            profile image, the password -- and every way back in: Sanctum
- *            tokens, refresh tokens, push-notification device tokens.
+ *            profile image, the password, a boda rider's licence, national id
+ *            and plate -- and every way back in: Sanctum tokens, refresh
+ *            tokens, push-notification device tokens.
  *
  *   STAYS    the money. Bookings, M-Pesa receipts and the loyalty ledger are
  *            the SACCO's financial records and a passenger cannot erase a
@@ -85,7 +87,15 @@ final class AccountDeletionController extends Controller
                 'status' => false,
                 'updated_at' => now(),
             ]);
+
+            app(BodaAccountDeletion::class)->scrub($userId);
         });
+
+        try {
+            app(BodaAccountDeletion::class)->closeOut($userId);
+        } catch (\Throwable $e) {
+            report($e);
+        }
 
         // On the record, with no PII: the id is enough to answer "when was
         // this account deleted, and by whom" -- the person themselves.
