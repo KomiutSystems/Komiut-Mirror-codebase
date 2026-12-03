@@ -112,7 +112,7 @@ final class LiveRun
             $queue->queue_status_id = $active->id;
             $queue->route_id = $route->id;
             $queue->user_id = $driverId;
-            $queue->amount = $this->fares->resolve((int) $vehicle->sacco_id, (int) $route->id, null, null) ?? 0;
+            $queue->amount = $this->fares->resolveForBus((int) $vehicle->id, (int) $vehicle->sacco_id, (int) $route->id, null, null) ?? 0;
             $queue->queue_type = false;
             $queue->start_time = Carbon::now();
             $queue->departed_at = Carbon::now();

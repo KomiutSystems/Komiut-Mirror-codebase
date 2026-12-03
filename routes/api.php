@@ -16,6 +16,7 @@ use App\Http\Controllers\APIs\Dashboard\BookARide\BookARideStopsController;
 use App\Http\Controllers\APIs\Dashboard\Routes\RouteFareMatrixController;
 use App\Http\Controllers\APIs\Dashboard\Routes\SaccoRouteBuilderController;
 use App\Http\Controllers\APIs\Dashboard\Saccos\FarePeriodsController;
+use App\Http\Controllers\APIs\Dashboard\Saccos\SaccoBusFaresController;
 use App\Http\Controllers\APIs\Dashboard\BookARide\BookARideSaccoRoutesAPIController;
 use App\Http\Controllers\APIs\Dashboard\BookARide\PopularRoutesController;
 use App\Http\Controllers\APIs\Dashboard\BookARide\BookARideSeatController;
@@ -72,6 +73,7 @@ use App\Http\Controllers\APIs\Driver\FleetController;
 use App\Http\Controllers\APIs\Driver\DriverLeaderboardController;
 use App\Http\Controllers\APIs\Driver\DriverPortalController;
 use App\Http\Controllers\APIs\Driver\DriverQueueController;
+use App\Http\Controllers\APIs\Driver\DriverFaresController;
 use App\Http\Controllers\APIs\Driver\DriverRoutesController;
 use App\Http\Controllers\APIs\Driver\DriverTripController;
 use App\Http\Controllers\APIs\Driver\DriverTripHistoryController;
@@ -683,6 +685,10 @@ $mobileApi = function ($router) {
         // Where this bus ranks in its SACCO: plates and positions, own KES only.
         Route::get('driver/leaderboard', [DriverLeaderboardController::class, 'index']);
         Route::get('driver/routes', [DriverRoutesController::class, 'index']);
+        // The crew price their own bus; no cap, every change logged for the SACCO.
+        Route::get('driver/fares', [DriverFaresController::class, 'index']);
+        Route::put('driver/fares', [DriverFaresController::class, 'update']);
+        Route::delete('driver/fares', [DriverFaresController::class, 'destroy']);
         // Past trips for the driver's vehicle (completed/cancelled + per-trip takings).
         Route::get('driver/trips', [DriverTripHistoryController::class, 'index']);
         // End-of-shift cash-in-hand declaration (one per vehicle per business day).
@@ -762,6 +768,10 @@ $mobileApi = function ($router) {
 
         Route::post('saccos/fares/delete', [SaccoFaresAPIController::class, 'deleteFare'])
             ->middleware('permission:Edit Fares');
+        // What the crews charge on their own buses, the log of every change, and the undo.
+        Route::get('saccos/bus-fares', [SaccoBusFaresController::class, 'index'])->middleware('permission:View Fares');
+        Route::get('saccos/bus-fares/changes', [SaccoBusFaresController::class, 'changes'])->middleware('permission:View Fares');
+        Route::post('saccos/bus-fares/reset', [SaccoBusFaresController::class, 'reset'])->middleware('permission:Edit Fares');
         // Roles & permissions (RBAC — the dashboard renders per-permission)
         // Intentionally unguarded. The controller already returns only
         // Roles::saccoAssignable() to non-superadmins, the payload is role and

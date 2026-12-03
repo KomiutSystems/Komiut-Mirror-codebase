@@ -17,6 +17,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 /**
  * @group Routes
@@ -63,8 +64,7 @@ class SaccoRouteBuilderController extends Controller
     public function __construct(
         private readonly FareResolver $fares,
         private readonly RouteTerminusProvisioner $termini,
-    )
-    {
+    ) {
         $this->middleware('auth:sanctum');
     }
 
@@ -209,7 +209,7 @@ class SaccoRouteBuilderController extends Controller
 
                 return ['route' => $route, 'stops' => $stops, 'terminus' => $terminus];
             });
-        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+        } catch (HttpException $e) {
             return response()->json(['error' => $e->getMessage()], $e->getStatusCode());
         }
 
@@ -266,7 +266,13 @@ class SaccoRouteBuilderController extends Controller
         // instead of matching. Two routes referencing two different rows for the
         // same real place never compare equal, so the segment search silently
         // fails to match them.
-        $existing = Place::whereRaw('LOWER(name) = ?', [mb_strtolower($name)])->first();
+        // Deterministic among duplicates: a row with coordinates, then the oldest.
+        // ->first() alone let three routes through "Githurai" each take a
+        // different one of its seven rows (2026-12-03).
+        $existing = Place::whereRaw('LOWER(name) = ?', [mb_strtolower($name)])
+            ->orderByRaw('latitude IS NULL')
+            ->orderBy('id')
+            ->first();
 
         if ($existing !== null) {
             // Backfill coordinates onto a row that has none — that is a strict

@@ -309,7 +309,8 @@ final class BroadcastReservationController extends Controller
 
         // Server-authoritative fare, exactly as the terminus flow resolves it —
         // the passenger never sets the price.
-        $amount = $fares->resolve(
+        $amount = $fares->resolveForBus(
+            (int) $queue->vehicle_id,
             (int) $queue->vehicle->sacco_id,
             (int) $queue->route_id,
             $fromId,

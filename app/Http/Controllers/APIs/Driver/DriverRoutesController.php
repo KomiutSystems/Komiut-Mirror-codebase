@@ -7,6 +7,7 @@ namespace App\Http\Controllers\APIs\Driver;
 use App\Http\Controllers\Concerns\ResolvesDriverVehicle;
 use App\Http\Controllers\Controller;
 use App\Models\SaccoRoute;
+use App\Services\Fares\FareResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -37,7 +38,7 @@ class DriverRoutesController extends Controller
      * which is not necessarily the vehicle's — so the scope is dropped and the
      * boundary re-stated explicitly against the vehicle's SACCO.
      */
-    public function index(Request $request): JsonResponse
+    public function index(Request $request, FareResolver $fares): JsonResponse
     {
         $vehicle = $this->vehicle();
         if ($vehicle === null) {
@@ -61,7 +62,9 @@ class DriverRoutesController extends Controller
                     'id' => optional($saccoRoute->route->to)->id,
                     'name' => optional($saccoRoute->route->to)->name,
                 ],
-                'fare' => (float) $saccoRoute->amount,
+                // This bus's whole-route price: its crew's if they set one.
+                'fare' => $fares->resolveForBus((int) $vehicle->id, (int) $vehicle->sacco_id, (int) $saccoRoute->route->id, null, null) ?? (float) $saccoRoute->amount,
+                'usual_fare' => (float) $saccoRoute->amount,
             ])->values();
 
         return response()->json(['routes' => $routes]);
