@@ -30,6 +30,16 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 30
+      # Boda presence on Redis: tests/Feature/Boda/RedisPresenceTest runs only when BODA_TEST_REDIS_HOST is set.
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 63791:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
 
     steps:
       - uses: actions/checkout@v4
@@ -37,7 +47,7 @@ jobs:
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.4'
-          extensions: pdo_pgsql, pdo_sqlite, bcmath, gd, zip
+          extensions: pdo_pgsql, pdo_sqlite, bcmath, gd, zip, redis
           coverage: none
 
       - name: Cache Composer packages
@@ -52,3 +62,6 @@ jobs:
 
       - name: Run the test suite
         run: vendor/bin/phpunit --no-coverage
+        env:
+          BODA_TEST_REDIS_HOST: 127.0.0.1
+          BODA_TEST_REDIS_PORT: 63791

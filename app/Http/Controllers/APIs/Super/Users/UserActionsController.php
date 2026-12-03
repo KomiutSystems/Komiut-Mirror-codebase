@@ -6,6 +6,7 @@ namespace App\Http\Controllers\APIs\Super\Users;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Services\Cache\ScopedCache;
 use App\Services\Platform\AuditLogger;
 use App\Services\Platform\PlatformEvent;
 use App\Services\Platform\PlatformNotifier;
@@ -40,6 +41,7 @@ class UserActionsController extends Controller
             // the omission here visibly unintentional rather than a decision.
             'status' => false,
         ])->save();
+        ScopedCache::bust(UsersController::SUMMARY_BUCKET);
 
         $audit = AuditLogger::record(
             'access.user.suspended',
@@ -73,6 +75,7 @@ class UserActionsController extends Controller
             'suspended_at' => null,
             'suspension_reason' => null,
         ])->save();
+        ScopedCache::bust(UsersController::SUMMARY_BUCKET);
 
         AuditLogger::record(
             'access.user.restored',
@@ -122,6 +125,7 @@ class UserActionsController extends Controller
             'suspended_at' => now(),
             'suspension_reason' => $data['reason'],
         ])->save();
+        ScopedCache::bust(UsersController::SUMMARY_BUCKET);
 
         AuditLogger::record(
             'access.user.deleted',

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\APIs\Super\Reference;
 
+use App\Http\Controllers\Concerns\PaginatesResults;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\Super\SlimPage;
 use App\Models\ExpenseFee;
@@ -47,6 +48,8 @@ use Illuminate\Validation\ValidationException;
  */
 final class ReferenceController extends Controller
 {
+    use PaginatesResults;
+
     /** Bounds staleness of in_use_count, which writes here cannot bust. */
     private const LIST_TTL = 600;
 
@@ -171,7 +174,8 @@ final class ReferenceController extends Controller
                 $query->when($request->filled('q'), fn ($q) => $q->where('name', LikeSql::op(), '%'.$request->input('q').'%'));
                 $query->when($request->has('status'), fn ($q) => $q->where($config['status_field'], $request->boolean('status')));
 
-                $paginator = $query->orderBy('name')->paginate($perPage)->appends($request->query());
+                // Live total: the payload is cached and busted here, the count must follow it.
+                $paginator = $this->pageOf($query->orderBy('name'), $request, $perPage, countTtl: 0);
 
                 $page = SlimPage::of($paginator, fn (Model $row): array => $this->present($row, $config))->toArray($request);
                 // Collapse the mapped Collection so what is cached is plain

@@ -9,6 +9,7 @@ use App\Enums\Boda\ItemState;
 use App\Models\Boda\BodaApplication;
 use App\Models\Boda\BodaApplicationItem;
 use App\Models\Boda\BodaRider;
+use App\Services\Boda\Presence;
 use App\Services\Platform\AuditLogger;
 use Illuminate\Support\Facades\DB;
 
@@ -229,6 +230,12 @@ class StaffReview
 
         if ($result->ok) {
             $application = BodaApplication::with('items')->findOrFail($applicationId);
+            if ($application->rider_id !== null) {
+                $userId = DB::table('boda_riders')->where('id', $application->rider_id)->value('user_id');
+                if ($userId !== null) {
+                    app(Presence::class)->forgetRider((int) $userId);
+                }
+            }
             foreach ($documents as $doc) {
                 $item = $application->item($doc);
                 if ($item !== null && $item->hasFile()) {

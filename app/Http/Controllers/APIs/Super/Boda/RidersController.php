@@ -227,6 +227,7 @@ class RidersController extends Controller
         }
 
         $rider = $result[0];
+        app(Presence::class)->forgetRider((int) $rider->user_id);
         $body = [];
         if ($action === 'suspend') {
             $body['open_ride_id'] = $this->afterSuspend($rider);

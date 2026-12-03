@@ -27,6 +27,7 @@
         <env name="APP_KEY" value="base64:9idnz+0SZ9x4/2qdbinSqvPcnO7djwrQD5kC1LoJWps="/>
         <env name="BCRYPT_ROUNDS" value="4"/>
         <env name="CACHE_DRIVER" value="array"/>
+        <env name="BODA_PRESENCE_DRIVER" value="database"/>
         <!-- Run the suite against PostgreSQL, because staging and production are
              PostgreSQL and sqlite cannot reproduce how it behaves.
 

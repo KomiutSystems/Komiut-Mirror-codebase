@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\APIs\Super;
 
 use App\Events\PlatformNotificationResolved;
+use App\Http\Controllers\Concerns\PaginatesResults;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\PlatformNotificationResource;
 use App\Models\PlatformNotification;
@@ -20,6 +21,8 @@ use Illuminate\Http\Request;
  */
 class PlatformNotificationController extends Controller
 {
+    use PaginatesResults;
+
     /**
      * Paginated feed. Filters: class (alert|review|digest), severity, brand, event,
      * unread_only, open_only. `since` (ISO-8601) returns only events that occurred
@@ -38,7 +41,8 @@ class PlatformNotificationController extends Controller
             ->when($request->filled('since'), fn ($q) => $q->where('occurred_at', '>', $request->date('since')))
             ->orderByDesc('occurred_at');
 
-        $page = $query->paginate(min((int) $request->input('per_page', 25), 100));
+        // Live total: read/resolve change this feed under the reader.
+        $page = $this->pageOf($query, $request, min((int) $request->input('per_page', 25), 100), countTtl: 0);
 
         return response()->json([
             'message' => [

@@ -5,11 +5,13 @@ declare(strict_types=1);
 namespace App\Http\Controllers\APIs\Dashboard\Saccos;
 
 use App\Enums\BankPartner;
+use App\Http\Controllers\APIs\Super\Payments\TillsOverviewController;
 use App\Http\Controllers\Concerns\PaginatesResults;
 use App\Http\Controllers\Controller;
 use App\Models\BankTillRequest;
 use App\Models\Sacco;
 use App\Models\Vehicle;
+use App\Services\Cache\ScopedCache;
 use App\Services\Platform\AuditLogger;
 use App\Services\Sql\PlateSql;
 use Illuminate\Http\JsonResponse;
@@ -245,6 +247,7 @@ class TillRequestsController extends Controller
             $row->status = BankTillRequest::STATUS_APPLIED;
             $row->save();
         });
+        ScopedCache::bust(TillsOverviewController::BUCKET);
 
         // Money routing changed. The before/after is the whole point of the
         // record: if collections stop, this is the first thing to look at.

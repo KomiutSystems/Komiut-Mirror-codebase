@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\APIs\Super\Saccos;
 
 use App\Enums\UserType;
+use App\Http\Controllers\Concerns\PaginatesResults;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\Super\SlimPage;
 use App\Models\Sacco;
@@ -12,6 +13,7 @@ use App\Models\SaccoRoute;
 use App\Models\SaccoUser;
 use App\Models\User;
 use App\Models\Vehicle;
+use App\Services\Cache\ScopedCache;
 use App\Services\Sql\LikeSql;
 use Illuminate\Http\Request;
 
@@ -24,6 +26,11 @@ use Illuminate\Http\Request;
  */
 class SaccosController extends Controller
 {
+    use PaginatesResults;
+
+    /** Per-SACCO counts: 300 s, busted by a directory merge. */
+    public const COUNTS_BUCKET = 'super:sacco-counts';
+
     /** Filters: q (name/email/phone), brand, status (0|1), claim_status. */
     public function index(Request $request): SlimPage
     {
@@ -43,7 +50,8 @@ class SaccosController extends Controller
             ->when($request->filled('claim_status'), fn ($q) => $q->where('claim_status', $request->input('claim_status')))
             ->orderByDesc('created_at');
 
-        $page = $query->paginate($perPage);
+        // Counted live: directory approve/reject/merge flip status and read back.
+        $page = $this->pageOf($query, $request, $perPage, countTtl: 0);
 
         return SlimPage::of($page, fn (Sacco $sacco): array => $this->row($sacco));
     }
@@ -67,9 +75,12 @@ class SaccosController extends Controller
             'email' => $sacco->email,
             'phone' => $sacco->phone,
             'created_at' => optional($sacco->created_at)->toIso8601String(),
-            'members' => SaccoUser::where('sacco_id', $sacco->id)->whereNull('end_date')->count(),
-            'drivers' => User::where('sacco_id', $sacco->id)->where('type', UserType::Driver)->count(),
-            'vehicles' => Vehicle::where('sacco_id', $sacco->id)->count(),
+            // Three COUNTs per row, 25 rows a page.
+            ...ScopedCache::remember(self::COUNTS_BUCKET, ['sacco' => $sacco->id], 300, fn (): array => [
+                'members' => SaccoUser::where('sacco_id', $sacco->id)->whereNull('end_date')->count(),
+                'drivers' => User::where('sacco_id', $sacco->id)->where('type', UserType::Driver)->count(),
+                'vehicles' => Vehicle::where('sacco_id', $sacco->id)->count(),
+            ]),
             'routes' => SaccoRoute::where('sacco_id', $sacco->id)->distinct('route_id')->count('route_id'),
         ];
     }

@@ -4,48 +4,72 @@ declare(strict_types=1);
 
 namespace App\Services\Boda;
 
-use App\Enums\Boda\OfferStatus;
 use App\Enums\Boda\RideClass;
 use App\Enums\Boda\RideStatus;
 use App\Events\Boda\BodaRiderMoved;
 use App\Models\Boda\BodaRideOffer;
 use App\Models\Boda\BodaRider;
 use App\Models\Boda\BodaRiderPresence;
-use App\Services\Geo\GeoDistance;
 use Carbon\CarbonInterface;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
-/** Where riders are and who can take a ride now. Postgres at pilot scale; Redis GEO can sit behind nearestAvailable later. */
+/**
+ * Where riders are and who can take a ride now. The index is Redis
+ * (boda.presence_driver=redis) or Postgres; a Redis failure falls back to
+ * Postgres for that call, so an outage degrades dispatch rather than breaking it.
+ */
 final class Presence
 {
     /** Boda-specific: the matatu window (120s) is far too loose for dispatch. */
     public const FRESH_SECONDS = 30;
+
+    public function __construct(private readonly DatabasePresenceIndex $database) {}
 
     public static function freshSeconds(): int
     {
         return (int) config('boda.fresh_seconds', self::FRESH_SECONDS);
     }
 
+    public function index(): PresenceIndex
+    {
+        return config('boda.presence_driver') === 'redis' ? app(RedisPresenceIndex::class) : $this->database;
+    }
+
     public function goOnline(BodaRider $rider, float $lat, float $lng): BodaRiderPresence
     {
-        return $this->write($rider, $lat, $lng, now(), true);
+        return $this->run('online', fn (PresenceIndex $i): PingResult => $i->goOnline($rider, $lat, $lng, now()))->presence;
     }
 
     public function goOffline(BodaRider $rider): void
     {
-        BodaRiderPresence::where('rider_id', $rider->id)->update(['online' => false, 'updated_at' => now()]);
+        $this->run('offline', fn (PresenceIndex $i) => $i->goOffline($rider));
     }
 
     /** A position fix. Does not change online; a future fix is capped at now. */
     public function ping(BodaRider $rider, float $lat, float $lng, ?CarbonInterface $fixedAt = null): BodaRiderPresence
     {
-        $now = now();
-        $at = $fixedAt === null || $fixedAt->gt($now) ? $now : $fixedAt;
-
-        return $this->write($rider, $lat, $lng, $at, null);
+        return $this->run('ping', fn (PresenceIndex $i): PingResult => $i->ping($rider, $lat, $lng, $this->capped($fixedAt), null))->presence;
     }
 
-    /** The ride this rider is on (accepted, arrived or in_progress), if any. */
+    /**
+     * The rider app's ping: a fix older than the held one is refused, else it
+     * is written and, on a ride, broadcast. On Redis this touches Postgres at
+     * most once a persist interval.
+     */
+    public function report(BodaRider $rider, float $lat, float $lng, ?CarbonInterface $fixedAt = null): PingResult
+    {
+        $r = $this->run('ping', fn (PresenceIndex $i): PingResult => $i->ping($rider, $lat, $lng, $this->capped($fixedAt), $fixedAt));
+        if ($r->accepted) {
+            $this->broadcast($r->rideId, $r->presence);
+        }
+
+        return $r;
+    }
+
+    /** The ride this rider is on (accepted, arrived or in_progress), if any. Postgres. */
     public function openRideIdFor(BodaRider $rider): ?int
     {
         $id = DB::table('boda_rides')->where('rider_id', $rider->id)->whereIn('status', RideStatus::RIDER_OPEN)->value('id');
@@ -60,10 +84,8 @@ final class Presence
     public function announce(BodaRider $rider, BodaRiderPresence $p): ?int
     {
         try {
-            $rideId = $this->openRideIdFor($rider);
-            if ($rideId !== null && $p->latitude !== null && $p->longitude !== null) {
-                BodaRiderMoved::dispatch($rideId, (float) $p->latitude, (float) $p->longitude, (int) $p->heading, $p->recorded_at?->toIso8601String());
-            }
+            $rideId = $this->run('ride', fn (PresenceIndex $i): ?int => $i->rideIdFor((int) $rider->id));
+            $this->broadcast($rideId, $p);
 
             return $rideId;
         } catch (\Throwable $e) {
@@ -73,10 +95,23 @@ final class Presence
         }
     }
 
+    /** Fresh by the newest fix known (Postgres lags Redis by up to the persist interval). */
     public function isFresh(?BodaRiderPresence $p): bool
     {
+        if ($p !== null && $p->rider_id !== null) {
+            $p = $this->liveFix((int) $p->rider_id, $p);
+        }
+
         return $p !== null && $p->recorded_at !== null
             && $p->recorded_at->gte(now()->subSeconds(self::freshSeconds()));
+    }
+
+    /** The rider's presence row with the newest position known. online is Postgres's. */
+    public function live(BodaRider $rider): ?BodaRiderPresence
+    {
+        $stored = $rider->relationLoaded('presence') ? $rider->presence : $rider->presence()->first();
+
+        return $this->liveFix((int) $rider->id, $stored);
     }
 
     /**
@@ -98,89 +133,129 @@ final class Presence
     ): array {
         BodaRideOffer::expireOverdue();
 
+        return $this->run('match', fn (PresenceIndex $i): array => $i->nearestAvailable($brand, $class, $lat, $lng, $radiusKm, $limit, $excludeRiderIds, $excludeUserId));
+    }
+
+    /** After an accept commits. Never throws. */
+    public function rideAssigned(int $riderId, int $rideId): void
+    {
+        $this->quietly('ride', fn (PresenceIndex $i) => $i->rideAssigned($riderId, $rideId));
+    }
+
+    /** After a ride the rider was on closes or is handed back. Never throws. */
+    public function rideReleased(?int $riderId, int $rideId): void
+    {
+        if ($riderId !== null) {
+            $this->quietly('ride', fn (PresenceIndex $i) => $i->rideReleased($riderId, $rideId));
+        }
+    }
+
+    /** Account deleted: off the map and out of the rider cache. Never throws. */
+    public function forget(int $riderId, int $userId): void
+    {
+        $this->quietly('forget', fn (PresenceIndex $i) => $i->forget($riderId));
+        $this->forgetRider($userId);
+    }
+
+    /**
+     * boda:sweep: silent riders and riders no longer ready to ride go offline.
+     *
+     * @return array{offline: int, not_ready: int}
+     */
+    public function sweep(CarbonInterface $now): array
+    {
+        return $this->run('sweep', fn (PresenceIndex $i): array => $i->sweep($now));
+    }
+
+    /** The caller's rider for a ping (cached ~60 s on Redis). */
+    public function riderForUser(int $userId): ?BodaRider
+    {
+        return $this->run('rider', fn (PresenceIndex $i): ?BodaRider => $i->riderForUser($userId));
+    }
+
+    /** Status or documents changed: drop the cached rider row. Never throws. */
+    public function forgetRider(int $userId): void
+    {
+        $this->quietly('rider', fn (PresenceIndex $i) => $i->forgetRider($userId));
+    }
+
+    private function liveFix(int $riderId, ?BodaRiderPresence $stored): ?BodaRiderPresence
+    {
+        try {
+            return $this->run('live', fn (PresenceIndex $i): ?BodaRiderPresence => $i->live($riderId, $stored));
+        } catch (\Throwable $e) {
+            report($e);
+
+            return $stored;
+        }
+    }
+
+    private function capped(?CarbonInterface $fixedAt): CarbonInterface
+    {
         $now = now();
-        $dLat = $radiusKm / 111.045;
-        $dLng = $radiusKm / (111.045 * max(0.01, cos(deg2rad($lat))));
 
-        $rows = DB::table('boda_rider_presence as p')
-            ->join('boda_riders as r', 'r.id', '=', 'p.rider_id')
-            ->join('users as u', 'u.id', '=', 'r.user_id')
-            ->where('r.brand', $brand)
-            ->where('r.class', $class->value)
-            // Ready to ride: approved, documents verified and in date (checked here, in SQL).
-            ->tap(fn ($q) => BodaRider::whereReadyToRide($q, 'r'))
-            ->where('u.status', true)
-            ->whereNull('u.deleted_at')
-            ->where('p.online', true)
-            ->where('p.recorded_at', '>=', $now->copy()->subSeconds(self::freshSeconds()))
-            ->whereBetween('p.latitude', [$lat - $dLat, $lat + $dLat])
-            ->whereBetween('p.longitude', [$lng - $dLng, $lng + $dLng])
-            ->when($excludeRiderIds !== [], fn ($q) => $q->whereNotIn('r.id', array_values($excludeRiderIds)))
-            ->when($excludeUserId !== null, fn ($q) => $q->where('r.user_id', '!=', $excludeUserId))
-            ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('boda_rides as br')
-                ->whereColumn('br.rider_id', 'r.id')
-                ->whereIn('br.status', RideStatus::RIDER_OPEN))
-            ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('boda_ride_offers as o')
-                ->whereColumn('o.rider_id', 'r.id')
-                ->where('o.status', OfferStatus::Pending->value)
-                ->where('o.expires_at', '>=', $now))
-            ->get(['r.id', 'p.latitude', 'p.longitude']);
-
-        $out = [];
-        foreach ($rows as $row) {
-            $km = GeoDistance::km($lat, $lng, (float) $row->latitude, (float) $row->longitude);
-            if ($km <= $radiusKm) {
-                $out[] = ['rider_id' => (int) $row->id, 'distance_km' => round($km, 2)];
-            }
-        }
-
-        usort($out, fn (array $a, array $b): int => $a['distance_km'] <=> $b['distance_km'] ?: $a['rider_id'] <=> $b['rider_id']);
-
-        return array_slice($out, 0, max(0, $limit));
+        return $fixedAt === null || $fixedAt->gt($now) ? $now : $fixedAt;
     }
 
-    private function write(BodaRider $rider, float $lat, float $lng, CarbonInterface $at, ?bool $online): BodaRiderPresence
+    private function broadcast(?int $rideId, BodaRiderPresence $p): void
     {
-        $prev = BodaRiderPresence::find($rider->id);
-        $heading = $prev?->heading ?? 0;
-
-        // Bearing only once the rider has moved ~15m, so GPS jitter doesn't spin the arrow.
-        if ($prev !== null && $prev->latitude !== null && $prev->longitude !== null
-            && GeoDistance::km($prev->latitude, $prev->longitude, $lat, $lng) >= 0.015) {
-            $heading = $this->bearing($prev->latitude, $prev->longitude, $lat, $lng);
+        if ($rideId === null || $p->latitude === null || $p->longitude === null) {
+            return;
         }
 
-        $values = [
-            'brand' => $rider->brand,
-            'latitude' => $lat,
-            'longitude' => $lng,
-            'heading' => $heading,
-            'recorded_at' => $at,
-            'updated_at' => now(),
-        ];
-        $update = array_keys($values);
-        if ($online !== null) {
-            $values['online'] = $online;
-            $update[] = 'online';
+        try {
+            BodaRiderMoved::dispatch($rideId, (float) $p->latitude, (float) $p->longitude, (int) $p->heading, $p->recorded_at?->toIso8601String());
+        } catch (\Throwable $e) {
+            report($e);
         }
-
-        DB::table('boda_rider_presence')->upsert(
-            [['rider_id' => $rider->id, 'online' => $online ?? false] + $values],
-            ['rider_id'],
-            $update,
-        );
-
-        return BodaRiderPresence::findOrFail($rider->id);
     }
 
-    private function bearing(float $lat1, float $lng1, float $lat2, float $lng2): int
+    /**
+     * $fn on the configured index; on a Redis failure, again on Postgres.
+     *
+     * @template T
+     *
+     * @param  \Closure(PresenceIndex): T  $fn
+     * @return T
+     */
+    private function run(string $op, \Closure $fn): mixed
     {
-        $p1 = deg2rad($lat1);
-        $p2 = deg2rad($lat2);
-        $dl = deg2rad($lng2 - $lng1);
-        $y = sin($dl) * cos($p2);
-        $x = cos($p1) * sin($p2) - sin($p1) * cos($p2) * cos($dl);
+        $index = $this->index();
+        if ($index === $this->database) {
+            return $fn($index);
+        }
 
-        return ((int) round(rad2deg(atan2($y, $x))) + 360) % 360;
+        try {
+            return $fn($index);
+        } catch (QueryException|\PDOException $e) {
+            throw $e;   // Postgres, not Redis: the fallback would fail the same way
+        } catch (\Throwable $e) {
+            $this->degraded($op, $e);
+
+            return $fn($this->database);
+        }
+    }
+
+    private function quietly(string $op, \Closure $fn): void
+    {
+        try {
+            $this->run($op, $fn);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+    }
+
+    /** Logged at most once a minute per host. */
+    private function degraded(string $op, \Throwable $e): void
+    {
+        try {
+            $first = Cache::store('file')->add('boda-presence-redis-down', true, 60);
+        } catch (\Throwable) {
+            $first = true;
+        }
+
+        if ($first) {
+            Log::warning('boda.presence_redis_down', ['op' => $op, 'error' => $e::class.': '.$e->getMessage()]);
+        }
     }
 }

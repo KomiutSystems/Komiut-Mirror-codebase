@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\APIs\Super;
 
+use App\Http\Controllers\Concerns\PaginatesResults;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\PlatformNotificationResource;
 use App\Models\AuditLog;
@@ -19,6 +20,8 @@ use Illuminate\Http\Request;
  */
 class TenantController extends Controller
 {
+    use PaginatesResults;
+
     /**
      * The review queue: open (unresolved) review-class notifications — the
      * pending-SACCO + duplicate-suspect feed. Filters: brand, event.
@@ -32,7 +35,8 @@ class TenantController extends Controller
             ->when($request->filled('event'), fn ($q) => $q->where('event', LikeSql::op(), $request->input('event').'%'))
             ->orderByDesc('occurred_at');
 
-        $page = $query->paginate(min((int) $request->input('per_page', 25), 100));
+        // Live total: a work queue, resolved from the console.
+        $page = $this->pageOf($query, $request, min((int) $request->input('per_page', 25), 100), countTtl: 0);
 
         return response()->json([
             'message' => [
@@ -56,7 +60,8 @@ class TenantController extends Controller
             ->when($request->filled('action'), fn ($q) => $q->where('action', $request->input('action')))
             ->orderByDesc('created_at');
 
-        $page = $query->paginate(min((int) $request->input('per_page', 25), 100));
+        // Live total: audit-log data is never cached.
+        $page = $this->pageOf($query, $request, min((int) $request->input('per_page', 25), 100), countTtl: 0);
 
         $items = array_map(static fn (AuditLog $log): array => [
             'id' => $log->id,

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\APIs\Super\Vehicles;
 
 use App\Enums\UserType;
+use App\Http\Controllers\Concerns\PaginatesResults;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\Super\SlimPage;
 use App\Models\Vehicle;
@@ -28,6 +29,8 @@ use Illuminate\Support\Facades\DB;
  */
 final class VehiclesController extends Controller
 {
+    use PaginatesResults;
+
     public function index(Request $request): JsonResponse
     {
         $query = Vehicle::query()->with(['sacco:id,name', 'seat:id,name,seats']);
@@ -75,7 +78,7 @@ final class VehiclesController extends Controller
         ]);
 
         $perPage = max(1, min((int) $request->input('per_page', 25), 100));
-        $paginator = $query->orderByDesc('id')->paginate($perPage)->appends($request->query());
+        $paginator = $this->pageOf($query->orderByDesc('id'), $request, $perPage);
 
         $ids = collect($paginator->items())->pluck('id')->all();
 

@@ -8,6 +8,7 @@ use App\Auth\Roles;
 use App\Enums\Financier;
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Services\Cache\ScopedCache;
 use App\Services\Super\Access\AccessChangeRecorder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -151,6 +152,7 @@ class BankAccessController extends Controller
             $user->syncRoles([$role]);
             $user->syncPermissions([]);
         });
+        ScopedCache::bust(UsersController::SUMMARY_BUCKET);
 
         // Two records, because two different things changed. recordRoleSync
         // already existed and covers the role half; the financier half had no

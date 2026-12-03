@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\APIs\Super\Termini;
 
+use App\Http\Controllers\Concerns\PaginatesResults;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\Super\SlimPage;
 use App\Models\Sacco;
@@ -44,6 +45,8 @@ use Illuminate\Validation\ValidationException;
  */
 final class SaccoTerminiController extends Controller
 {
+    use PaginatesResults;
+
     /** What a SACCO is currently linked to, so the console can render a detach control. */
     public function index(Request $request, int $id): JsonResponse
     {
@@ -54,12 +57,11 @@ final class SaccoTerminiController extends Controller
 
         $perPage = max(1, min((int) $request->input('per_page', 25), 100));
 
-        $paginator = SaccoTerminus::withoutGlobalScopes()
+        // Live total: attach/detach change it from the same screen.
+        $paginator = $this->pageOf(SaccoTerminus::withoutGlobalScopes()
             ->with('terminus.place:id,name')
             ->where('sacco_id', $sacco->id)
-            ->orderBy('terminus_id')
-            ->paginate($perPage)
-            ->appends($request->query());
+            ->orderBy('terminus_id'), $request, $perPage, countTtl: 0);
 
         return SlimPage::of($paginator, fn (SaccoTerminus $link): array => $this->row($link))->response();
     }

@@ -17,6 +17,12 @@ return [
     // A rider's fix older than this is not matched.
     'fresh_seconds' => (int) env('BODA_FRESH_SECONDS', 30),
 
+    // Rider positions: redis (pings never touch Postgres) or database. Tests use database.
+    'presence_driver' => env('BODA_PRESENCE_DRIVER', 'redis'),
+    'presence_redis_connection' => 'boda',
+    // On redis, a moving rider's fix reaches Postgres at most this often.
+    'presence_persist_seconds' => (int) env('BODA_PRESENCE_PERSIST_SECONDS', 60),
+
     // How long a requested ride searches before it ends as no_rider.
     'search_minutes' => (int) env('BODA_SEARCH_MINUTES', 3),
 

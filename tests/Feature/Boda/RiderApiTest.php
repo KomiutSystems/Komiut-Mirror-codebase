@@ -12,6 +12,7 @@ use App\Models\Boda\BodaRideOffer;
 use App\Models\Boda\BodaRider;
 use App\Models\Boda\BodaRiderLedgerEntry;
 use App\Models\Boda\BodaRiderPresence;
+use App\Models\RequestLog;
 use App\Models\User;
 use App\Services\Boda\RiderLedger;
 use Illuminate\Http\Request;
@@ -238,6 +239,22 @@ final class RiderApiTest extends QueueTestCase
             'fixed_at' => now()->subSeconds(30)->toIso8601String(),
         ])->assertStatus(202)->assertJsonPath('accepted', false);
         $this->assertSame(-1.27, (float) BodaRiderPresence::findOrFail($rider->id)->latitude);
+    }
+
+    #[Test]
+    public function location_pings_are_sampled_in_the_request_log_not_kept_whole(): void
+    {
+        config(['logging.request_log_sample' => 0.0]);
+        $rider = $this->makeRider();
+        $this->onlineNearPickup($rider, 1.0, 20);
+        $this->actAs($rider);
+
+        $this->postJson(self::BASE.'/location', ['latitude' => -1.28, 'longitude' => 36.82])->assertStatus(202);
+        $this->postJson(self::BASE.'/offline')->assertOk();
+
+        $this->assertSame(0, RequestLog::where('path', self::BASE.'/location')->count());
+        // Any other signed-in write is still kept.
+        $this->assertSame(1, RequestLog::where('path', self::BASE.'/offline')->count());
     }
 
     #[Test]

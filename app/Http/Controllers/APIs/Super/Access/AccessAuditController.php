@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\APIs\Super\Access;
 
+use App\Http\Controllers\Concerns\PaginatesResults;
 use App\Http\Controllers\Controller;
 use App\Models\AuditLog;
 use App\Services\Sql\LikeSql;
@@ -18,15 +19,18 @@ use Illuminate\Http\Request;
  */
 class AccessAuditController extends Controller
 {
+    use PaginatesResults;
+
     public function index(Request $request): JsonResponse
     {
-        $page = AuditLog::query()
+        $query = AuditLog::query()
             ->where('action', LikeSql::op(), 'access.%')
             ->when($request->filled('brand'), fn ($q) => $q->where('brand', $request->input('brand')))
             ->when($request->filled('action'), fn ($q) => $q->where('action', LikeSql::op(), $request->input('action').'%'))
             ->orderByDesc('created_at')
-            ->orderByDesc('id')
-            ->paginate(min((int) $request->input('per_page', 25), 100));
+            ->orderByDesc('id');
+        // Live total: audit-log data is never cached.
+        $page = $this->pageOf($query, $request, min((int) $request->input('per_page', 25), 100), countTtl: 0);
 
         $items = array_map(static fn (AuditLog $row): array => [
             'id' => $row->id,

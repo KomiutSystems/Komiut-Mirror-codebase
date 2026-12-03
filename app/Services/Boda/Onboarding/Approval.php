@@ -11,6 +11,7 @@ use App\Enums\UserType;
 use App\Models\Boda\BodaApplication;
 use App\Models\Boda\BodaRider;
 use App\Models\User;
+use App\Services\Boda\Presence;
 use App\Services\Platform\AuditLogger;
 use App\Support\Phone;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -49,6 +50,7 @@ class Approval
         }
 
         if ($result->ok) {
+            app(Presence::class)->forgetRider((int) $result->body['user_id']);
             $application = BodaApplication::with('items')->findOrFail($applicationId);
             $this->deleteDecisionImages($application);
             $this->notifier->updated($application, 'approved');

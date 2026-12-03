@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\APIs\Super\Money;
 
+use App\Http\Controllers\Concerns\PaginatesResults;
 use App\Http\Controllers\Controller;
 use App\Models\AuditLog;
 use App\Services\Sql\LikeSql;
@@ -18,6 +19,8 @@ use Illuminate\Http\Request;
  */
 final class MoneyLogController extends Controller
 {
+    use PaginatesResults;
+
     public function index(Request $request): JsonResponse
     {
         $query = AuditLog::query()
@@ -31,7 +34,8 @@ final class MoneyLogController extends Controller
             ->orderByDesc('created_at')
             ->orderByDesc('id'); // AuditLog has no updated_at and shares one now() per request
 
-        $page = $query->paginate(min((int) $request->input('per_page', 25), 100));
+        // Live total: audit-log data is never cached.
+        $page = $this->pageOf($query, $request, min((int) $request->input('per_page', 25), 100), countTtl: 0);
 
         return response()->json([
             'message' => [

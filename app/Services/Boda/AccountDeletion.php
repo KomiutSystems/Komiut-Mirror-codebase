@@ -21,6 +21,7 @@ final class AccountDeletion
     public function __construct(
         private readonly Dispatcher $dispatcher,
         private readonly Retention $retention,
+        private readonly Presence $presence,
     ) {}
 
     /**
@@ -88,8 +89,21 @@ final class AccountDeletion
         try {
             $this->closeRides($userId);
         } finally {
+            $this->offTheMap($userId);   // never throws
             // A failed delete is reported; boda:purge-applications removes orphaned directories.
             $this->retention->purgeFilesOf($applicationIds);
+        }
+    }
+
+    private function offTheMap(int $userId): void
+    {
+        try {
+            $riderId = DB::table('boda_riders')->where('user_id', $userId)->value('id');
+            if ($riderId !== null) {
+                $this->presence->forget((int) $riderId, $userId);
+            }
+        } catch (\Throwable $e) {
+            report($e);
         }
     }
 

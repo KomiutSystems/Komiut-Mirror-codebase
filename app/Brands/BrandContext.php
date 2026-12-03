@@ -29,7 +29,8 @@ final readonly class BrandContext
         // BrandScope reads to constrain brand-owned models.
         Context::add('brand', $brand->key);
 
-        // Namespace the shared Redis keyspace per brand.
+        // No effect on the default store: it is built at boot (RateLimiter), before
+        // this runs, so all brands share one keyspace. ScopedCache relies on that.
         config(['cache.prefix' => $brand->key . '-cache']);
 
         if ($brand->sessionCookie !== null) {
