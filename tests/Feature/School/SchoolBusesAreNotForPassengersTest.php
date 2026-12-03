@@ -102,9 +102,10 @@ final class SchoolBusesAreNotForPassengersTest extends QueueTestCase
         $this->getJson('/api/v1/auth/book_a_ride/seats?bus_id='.$w['school']['vehicle']->id.'&id='.$w['schoolRun']->id)
             ->assertNotFound()->assertExactJson(['error' => 'Trip not found.']);
 
-        // A school bus's seat map is not handed out under a matatu's trip either.
+        // A school bus's seat map is not handed out under a matatu's trip
+        // either: a bus_id that is not the trip's bus is no trip at all.
         $this->getJson('/api/v1/auth/book_a_ride/seats?bus_id='.$w['school']['vehicle']->id.'&id='.$w['matatuRun']->id)
-            ->assertOk()->assertJsonPath('seats', null);
+            ->assertNotFound()->assertExactJson(['error' => 'Trip not found.']);
 
         $this->getJson('/api/v1/auth/book_a_ride/seats?bus_id='.$w['matatu']['vehicle']->id.'&id='.$w['matatuRun']->id)
             ->assertOk()->assertJsonPath('seats.id', $w['matatu']['vehicle']->id);
