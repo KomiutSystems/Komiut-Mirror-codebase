@@ -216,6 +216,26 @@ final class SavedBusesTest extends QueueTestCase
     }
 
     #[Test]
+    public function a_passenger_sees_a_matatu_of_either_brand_from_either_app(): void
+    {
+        // 2026-12-03: passengers are not split by brand. The wall above still
+        // holds for a caller who is not a passenger.
+        $ours = $this->bus($this->operator(), 'KDA 400A');
+        $theirs = $this->bus($this->operator(brand: 'other'), 'KDB 400B');
+        $this->pingFrom($theirs);
+        $passenger = $this->makeUser();
+        $passenger->forceFill(['type' => UserType::Passenger])->save();
+        Sanctum::actingAs($passenger->fresh());
+
+        foreach ([false, true] as $otherApp) {
+            $this->search('KDB400B', $otherApp)->assertOk()->assertJsonPath('buses.0.id', $theirs->id);
+            $this->search('KDA400A', $otherApp)->assertOk()->assertJsonPath('buses.0.id', $ours->id);
+            $res = $this->live([$ours, $theirs], $otherApp)->assertOk();
+            $this->assertSame([], $res->json('missing'));
+        }
+    }
+
+    #[Test]
     public function a_bank_sees_across_brands_only_the_buses_it_financed_as_on_nearby(): void
     {
         $financed = $this->bus($this->operator(brand: 'other'), 'KDK 100K');

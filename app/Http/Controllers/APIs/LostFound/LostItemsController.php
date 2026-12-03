@@ -91,6 +91,8 @@ class LostItemsController extends Controller
         $report = LostItemReport::create([
             'user_id' => $request->user()->id,
             'vehicle_id' => $vehicle->id,
+            // The bus's brand, not the reporter's app: its crew and SACCO look there.
+            'brand' => $vehicle->brand,
             'booking_id' => $request->input('booking_id'),
             'sacco_id' => $vehicle->sacco_id,
             'category' => $request->input('category'),

@@ -212,42 +212,20 @@ final class LoyaltyCardsAreVisibleBeforeEarningTest extends QueueTestCase
     }
 
     #[Test]
-    public function another_brands_sacco_is_never_offered(): void
+    public function another_brands_sacco_is_offered_too(): void
     {
-        // BrandScope is deliberately KEPT while SaccoScope is dropped. A Komiut
-        // passenger must not be advertised a 2Safiri SACCO's rewards.
-        //
-        // THE PASSENGER MUST BE TENANTLESS for this to be the real scenario.
-        // BrandScope exempts anyone with a sacco_id on purpose — see
-        // BrandScope::boundedBySomethingTighter(), written for NICCO, whose 180
-        // buses run under two brands and whose own finance officer must see all
-        // of them. A passenger belongs to no SACCO, so brand is the only wall
-        // standing, and it is the one that has to hold. An earlier version of
-        // this test handed the passenger a SACCO and failed for exactly that
-        // reason: the exemption fired and the other brand came back.
+        // Passengers are not split by brand (2026-12-03): a Komiut passenger
+        // rides a 2Safiri SACCO's buses, so is shown its rewards.
         $world = $this->makeWorld();                      // brand 'testing'
         $this->program($world['sacco']);
-
-        $other = Sacco::create([
-            'name' => 'Other Brand SACCO', 'slogan' => 'elsewhere',
-            'phone' => '0700999999', 'status' => 1, 'brand' => 'elsewhere',
-        ]);
+        $other = $this->saccoRunningOnlyUnder('elsewhere');
         $this->program($other);
+        $passenger = $this->makeUser();
 
-        $passenger = $this->makeUser();                   // no sacco, like a real passenger
-        $this->assertNull($passenger->sacco_id);
-        // The other-brand SACCO runs no vehicles at all, so it operates nothing
-        // in this brand — which is the test the scoping now actually applies.
-
-        Context::add('brand', 'testing');
-        try {
-            $ids = array_column($this->cards($passenger), 'sacco_id');
-        } finally {
-            Context::forget('brand');
-        }
+        $ids = $this->cardIdsUnder('testing', $passenger);
 
         $this->assertContains($world['sacco']->id, $ids);
-        $this->assertNotContains($other->id, $ids, "another brand's rewards are not ours to advertise");
+        $this->assertContains($other->id, $ids, "another brand's SACCO is rideable, so its card shows");
     }
 
     #[Test]
@@ -325,16 +303,13 @@ final class LoyaltyCardsAreVisibleBeforeEarningTest extends QueueTestCase
     }
 
     #[Test]
-    public function the_opt_in_names_brands_it_does_not_open_every_brand(): void
+    public function a_fleetless_sacco_is_still_not_offered_in_any_brand(): void
     {
-        $metro = $this->saccoRunningOnlyUnder('elsewhere');
-        $this->program($metro)->forceFill(['also_shown_on' => ['testing']])->save();
-        $notOptedIn = $this->saccoRunningOnlyUnder('elsewhere');
-        $this->program($notOptedIn);
+        $fleetless = $this->makeSacco();
+        $this->program($fleetless);
         $passenger = $this->makeUser();
 
-        $this->assertNotContains($metro->id, $this->cardIdsUnder('third', $passenger));
-        $this->assertNotContains($notOptedIn->id, $this->cardIdsUnder('testing', $passenger),
-            'without the opt-in the brand wall still holds');
+        $this->assertNotContains($fleetless->id, $this->cardIdsUnder('testing', $passenger));
+        $this->assertNotContains($fleetless->id, $this->cardIdsUnder('elsewhere', $passenger));
     }
 }

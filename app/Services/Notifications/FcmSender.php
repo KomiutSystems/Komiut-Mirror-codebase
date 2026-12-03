@@ -33,9 +33,10 @@ class FcmSender
 {
     public function send(string $token, string $title, string $body, array $data): bool
     {
-        $config = $this->brandConfig();
+        $brand = self::brandOfToken($token);
+        $config = $this->brandConfig($brand);
         if ($config === null) {
-            Log::warning('fcm: no firebase config for brand, skipping push', ['brand' => $this->brand()]);
+            Log::warning('fcm: no firebase config for brand, skipping push', ['brand' => $brand]);
 
             return false;
         }
@@ -146,9 +147,10 @@ class FcmSender
      *
      * @return array{project_id: string, credentials: array<string, mixed>|string}|null
      */
-    private function brandConfig(): ?array
+    private function brandConfig(?string $brand = null): ?array
     {
-        $resolved = FirebaseCredentials::forBrand($this->brand())
+        $brand ??= Context::has('brand') ? (string) Context::get('brand') : 'komiut';
+        $resolved = FirebaseCredentials::forBrand($brand)
             ?? FirebaseCredentials::forBrand('default');
 
         return $resolved === null
@@ -156,10 +158,20 @@ class FcmSender
             : ['project_id' => $resolved['project_id'], 'credentials' => $resolved['credentials']];
     }
 
-    private function brand(): string
+    /**
+     * The Firebase project a token belongs to: the app that registered it.
+     * Not the brand in context, which is whoever TRIGGERED the push -- a
+     * Komiut passenger's booking pushes to a crew phone on the 2Safiri app,
+     * and a payment settled as the bus's brand pushes to the passenger's.
+     * Tokens registered before the column existed fall back to the context.
+     */
+    public static function brandOfToken(string $token): string
     {
-        return Context::has('brand')
-            ? (string) Context::get('brand')
-            : 'komiut';
+        $brand = FirebaseToken::where('firebase_token', $token)->whereNotNull('brand')->value('brand');
+        if (is_string($brand) && $brand !== '') {
+            return $brand;
+        }
+
+        return Context::has('brand') ? (string) Context::get('brand') : 'komiut';
     }
 }

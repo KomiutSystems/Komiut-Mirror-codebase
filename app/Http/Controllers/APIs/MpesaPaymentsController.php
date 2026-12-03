@@ -158,6 +158,9 @@ class MpesaPaymentsController extends Controller
         if ($vehicle === null) {
             return response()->json(['error' => 'This booking has no vehicle to pay.'], 422);
         }
+        // As on the QR path: a booking on the other brand's bus is paid and
+        // settled as that bus's brand -- callback route, pollers and all.
+        BusBrand::adopt($vehicle);
 
         if (($refused = $this->configureFor($vehicle)) !== null) {
             return $refused;

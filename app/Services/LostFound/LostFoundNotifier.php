@@ -110,10 +110,12 @@ class LostFoundNotifier
      */
     public function notifyPendingFor(int $vehicleId): void
     {
-        LostItemReport::where('vehicle_id', $vehicleId)
+        // Whichever app the report was filed from or the crew signs in on.
+        LostItemReport::withoutGlobalScope(\App\Models\Scopes\BrandScope::class)
+            ->where('vehicle_id', $vehicleId)
             ->where('status', 'open')
             ->whereNull('crew_notified_at')
-            ->with('vehicle')
+            ->with(['vehicle' => fn ($q) => $q->withoutGlobalScope(\App\Models\Scopes\BrandScope::class)])
             ->get()
             ->each(function (LostItemReport $report): void {
                 if ($this->notifyCrew($report)) {

@@ -335,7 +335,9 @@ final class VehicleAssignment
         // released, fare refunded, passenger told -- and only a model save
         // reaches it. A mass update here cancelled the outgoing driver's trip
         // and left every paid passenger on it stranded, silently.
-        $open = Queue::where('vehicle_id', $vehicle->id)
+        // Not brand-scoped: sign-in is unauthenticated, and a driver of a
+        // 2Safiri bus may sign in on the Komiut app.
+        $open = Queue::withoutGlobalScope(BrandScope::class)->where('vehicle_id', $vehicle->id)
             ->whereIn('user_id', $driverIds)
             ->whereHas('queue_status', fn ($q) => $q->whereIn('status', ['Pending', 'Active']))
             ->get();

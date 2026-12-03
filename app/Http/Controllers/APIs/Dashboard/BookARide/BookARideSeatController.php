@@ -57,14 +57,21 @@ class BookARideSeatController extends Controller
         // A school bus is never offered to passengers: its trip is not found
         // and its seat map is not there, the same answers as for a trip or bus
         // that does not exist. See docs/school-bus-tracking.md.
-        $seats = SchoolBuses::excludeFrom(Vehicle::where('id', $request->bus_id), 'vehicles.id')
-            ->with('seat.seat_arrangements')->first();
         $queue = SchoolBuses::excludeFrom(Queue::query(), 'queues.vehicle_id')->find($request->id);
         // A trip outside the caller's view (a bank asking about another bank's
         // bus) is not found -- the same answer as a trip that does not exist.
-        if ($queue === null) {
+        // So is a bus_id that is not the trip's bus: it used to load ANY bus,
+        // whole row, tills and bank accounts included.
+        if ($queue === null || (int) $queue->vehicle_id !== (int) $request->bus_id) {
             return response()->json(['error' => 'Trip not found.'], 404);
         }
+
+        // The seat map and the plate -- what the app draws -- and nothing of
+        // the bus's money: a passenger may ride any brand's bus, so this is
+        // read across both banks' fleets.
+        $seats = Vehicle::query()->select(['id', 'plate', 'fleet_no', 'seat_id'])
+            ->whereKey($queue->vehicle_id)
+            ->with('seat.seat_arrangements')->first();
 
         $occupied = $seatAvailability->occupiedSeatIds(
             $queue,
