@@ -10,7 +10,6 @@ use App\Services\Booking\ArrivalAlerts;
 use App\Services\Booking\BookingCancellation;
 use App\Services\Location\Bookability;
 use App\Services\Location\VehicleLocationService;
-use App\Services\School\SchoolBuses;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Validator;
@@ -188,15 +187,16 @@ class VehicleLocationController extends Controller
             return [false, 'stale_fix'];
         }
 
-        // Never bookable, by design (see docs/school-bus-tracking.md), and
-        // the driver should not be told passengers can find them.
-        if (SchoolBuses::isSchoolBus($vehicleId)) {
-            return [false, 'school_bus'];
-        }
-
-        $openRun = Bookability::openRuns()->where('vehicle_id', $vehicleId)->exists();
-        if ($openRun) {
+        // Uncached, like the map and the passenger list: a cached school-bus
+        // answer let the ping disagree with both for up to ten minutes.
+        $why = Bookability::forLiveVehicles([$vehicleId]);
+        $reason = array_key_exists($vehicleId, $why) ? $why[$vehicleId] : Bookability::NO_ROUTE;
+        if ($reason === null) {
             return [true, null];
+        }
+        // Never bookable, by design (see docs/school-bus-tracking.md).
+        if ($reason === Bookability::SCHOOL_BUS) {
+            return [false, 'school_bus'];
         }
         // The app names the trip it last knew about and stops sending a
         // route once it has one: the queue it names says what went wrong.

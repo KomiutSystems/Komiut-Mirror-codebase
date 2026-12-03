@@ -90,7 +90,14 @@ final class VehicleLocationsReadController extends Controller
             } catch (\Throwable) {
                 return response()->json(['message' => 'Invalid `since` timestamp'], 422);
             }
-            $query->where('recorded_at', '>', $since);
+            // Also re-send every row still inside the live window, and any row
+            // touched since (stop() only flips broadcasting): live/bookable
+            // change with time, and a row sent once as live would stay live
+            // on the client forever.
+            $query->where(function ($q) use ($since): void {
+                $q->where('recorded_at', '>', $since->copy()->subSeconds(VehicleLocationService::FRESH_SECONDS))
+                    ->orWhere('updated_at', '>', $since);
+            });
         } else {
             $maxAge = (int) $request->input('max_age_minutes', self::DEFAULT_MAX_AGE_MINUTES);
             $maxAge = max(1, min($maxAge, 1440));
@@ -120,7 +127,8 @@ final class VehicleLocationsReadController extends Controller
         // Judged here, by the server clock, with the passenger list's own
         // rule (Bookability): the map used to mirror FRESH_SECONDS client-side
         // and could not see "live but on no route" at all.
-        $fresh = now()->subSeconds(VehicleLocationService::FRESH_SECONDS);
+        // Whole seconds, as the passenger list's SQL binding compares.
+        $fresh = now()->subSeconds(VehicleLocationService::FRESH_SECONDS)->startOfSecond();
         $isLive = fn (VehicleLocation $row): bool => (bool) $row->broadcasting
             && $row->recorded_at !== null && $row->recorded_at->gte($fresh);
         $whyNot = Bookability::forLiveVehicles($rows->filter($isLive)->pluck('vehicle_id')->all());

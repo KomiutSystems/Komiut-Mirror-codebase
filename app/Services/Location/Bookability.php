@@ -5,14 +5,14 @@ declare(strict_types=1);
 namespace App\Services\Location;
 
 use App\Models\Queue;
-use App\Models\Sacco;
+use App\Services\School\SchoolBuses;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Support\Facades\DB;
 
 /**
- * Can a passenger find and book a bus right now -- the one definition shared by
- * the passenger list (BookARideQueuesAPIController::getQueues), the driver's
- * ping response and the dashboard map, so none of them can disagree.
+ * Can a passenger find and book a bus right now -- for the driver's ping
+ * response and the dashboard map. The passenger list
+ * (BookARideQueuesAPIController::getQueues) applies the same rule in its own
+ * SQL; MapSaysWhetherBookableTest holds the two together.
  *
  * Bookable = broadcasting, a fix inside VehicleLocationService::FRESH_SECONDS,
  * not a school bus, and an open (Pending/Active) live run on the vehicle.
@@ -49,11 +49,7 @@ final class Bookability
             return [];
         }
 
-        $school = array_flip(DB::table('vehicles')
-            ->join('saccos', 'saccos.id', '=', 'vehicles.sacco_id')
-            ->whereIn('vehicles.id', $ids)
-            ->where('saccos.kind', Sacco::KIND_SCHOOL)
-            ->pluck('vehicles.id')->map(fn ($id) => (int) $id)->all());
+        $school = SchoolBuses::among($ids);
 
         $running = array_flip(self::openRuns()
             ->whereIn('vehicle_id', $ids)

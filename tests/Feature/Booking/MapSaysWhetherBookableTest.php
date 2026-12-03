@@ -7,6 +7,8 @@ namespace Tests\Feature\Booking;
 use App\Models\Queue;
 use App\Models\Sacco;
 use App\Models\VehicleLocation;
+use App\Models\VehicleUser;
+use App\Services\Location\VehicleLocationService;
 use Laravel\Sanctum\Sanctum;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Queues\QueueTestCase;
@@ -121,6 +123,53 @@ final class MapSaysWhetherBookableTest extends QueueTestCase
         $this->assertTrue($row['live']);
         $this->assertFalse($row['bookable']);
         $this->assertSame('school_bus', $row['reason']);
+    }
+
+    #[Test]
+    public function a_map_polling_with_since_hears_when_a_bus_goes_stale_or_stops(): void
+    {
+        $active = $this->makeQueueStatus('Active', 'Active');
+        $w = $this->makeWorld();
+        $quiet = $w['vehicle'];
+        $stopping = $this->makeVehicle($w['sacco'], $w['owner'], $w['seat']);
+        foreach ([$quiet, $stopping] as $n => $bus) {
+            $this->pingFrom($bus, $this->makeQueue($bus, $w['terminus'], $w['route'], $active, $w['owner'], 'QN-'.$n));
+        }
+        Sanctum::actingAs($this->makeUser([], $w['sacco']));
+
+        $since = $this->getJson(self::MAP)->assertOk()->json('polled_at');
+
+        // One phone goes quiet past the window; the other driver taps stop.
+        $this->travel(5)->seconds();
+        app(VehicleLocationService::class)->stop($stopping->id);
+        $this->travel(125)->seconds();
+
+        $rows = collect($this->getJson(self::MAP.'?since='.urlencode($since))->assertOk()->json('data'))->keyBy('vehicle_id');
+        $this->assertSame('stale_fix', $rows[$quiet->id]['reason'] ?? 'not re-sent');
+        $this->assertSame('offline', $rows[$stopping->id]['reason'] ?? 'not re-sent');
+    }
+
+    #[Test]
+    public function the_ping_sees_a_bus_become_a_school_bus_at_once(): void
+    {
+        // The ping used a ten-minute cache nobody cleared; the map and the
+        // list read the database. Now all three do.
+        $this->makeQueueStatus('Active', 'Active');
+        $w = $this->makeWorld();
+        $driver = $this->makeUser([], $w['sacco']);
+        VehicleUser::create([
+            'user_id' => $driver->id, 'vehicle_id' => $w['vehicle']->id,
+            'sacco_id' => $w['sacco']->id, 'status' => true, 'start_date' => now(),
+        ]);
+        Sanctum::actingAs($driver);
+        $ping = ['latitude' => -1.2, 'longitude' => 36.9, 'route_id' => $w['route']->id];
+
+        $this->postJson('/api/v1/auth/book_a_ride/location', $ping)->assertStatus(202)->assertJsonPath('bookable', true);
+
+        $w['sacco']->forceFill(['kind' => Sacco::KIND_SCHOOL])->save();
+
+        $this->postJson('/api/v1/auth/book_a_ride/location', $ping)->assertStatus(202)
+            ->assertJsonPath('bookable', false)->assertJsonPath('reason', 'school_bus');
     }
 
     #[Test]

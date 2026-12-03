@@ -8,7 +8,6 @@ use App\Models\Sacco;
 use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Database\Query\Builder as QueryBuilder;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -28,18 +27,13 @@ use Illuminate\Support\Facades\DB;
  *    number of schools. NOT EXISTS rather than NOT IN because a NULL in the
  *    outer column must keep the row, exactly as it did before schools.
  *
- *  - The GPS ping path (the driver's bookability answer) asks about one
- *    vehicle on every ping, every few seconds, for every bus on the road.
- *    That answer is cached per vehicle so a matatu pays no query for schools
- *    to exist.
- *    A bus does not change SACCO in the middle of a run; whoever moves one
- *    calls forget().
+ *  - among() answers for a list of ids in one query (the driver's ping and
+ *    the dashboard map, via Bookability). Uncached: a cached answer was never
+ *    forgotten when a bus changed SACCO, so the ping disagreed with the
+ *    passenger list for up to ten minutes.
  */
 final class SchoolBuses
 {
-    /** How long the per-vehicle answer is trusted. */
-    public const CACHE_SECONDS = 600;
-
     /**
      * Keep only rows whose vehicle is NOT a school bus.
      *
@@ -87,33 +81,21 @@ final class SchoolBuses
     }
 
     /**
-     * Is this vehicle a school bus? Cached per vehicle for CACHE_SECONDS, for
-     * the paths that run on every ping. Anything deciding what a passenger may
-     * see or book uses excludeFrom() instead, which is never stale.
+     * Which of these vehicles are school buses.
+     *
+     * @param  list<int>  $vehicleIds
+     * @return array<int, true>
      */
-    public static function isSchoolBus(int $vehicleId): bool
+    public static function among(array $vehicleIds): array
     {
-        if ($vehicleId <= 0) {
-            return false;
+        if ($vehicleIds === []) {
+            return [];
         }
 
-        // Stored as 0/1 rather than a bare bool so a cached "no" can never be
-        // mistaken for a miss by any store.
-        return (bool) Cache::remember(self::cacheKey($vehicleId), self::CACHE_SECONDS, static fn (): int => DB::table('vehicles')
+        return array_fill_keys(DB::table('vehicles')
             ->join('saccos', 'saccos.id', '=', 'vehicles.sacco_id')
-            ->where('vehicles.id', $vehicleId)
+            ->whereIn('vehicles.id', $vehicleIds)
             ->where('saccos.kind', Sacco::KIND_SCHOOL)
-            ->exists() ? 1 : 0);
-    }
-
-    /** Drop the cached answer: call when a vehicle changes SACCO, or a SACCO changes kind. */
-    public static function forget(int $vehicleId): void
-    {
-        Cache::forget(self::cacheKey($vehicleId));
-    }
-
-    private static function cacheKey(int $vehicleId): string
-    {
-        return 'school-bus:v1:'.$vehicleId;
+            ->pluck('vehicles.id')->map(fn ($id) => (int) $id)->all(), true);
     }
 }
