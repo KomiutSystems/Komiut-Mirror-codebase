@@ -50,20 +50,20 @@ final class PingSaysWhetherBookableTest extends QueueTestCase
     }
 
     #[Test]
-    public function on_the_map_with_no_route_is_not(): void
+    public function a_ping_with_no_route_is_refused_and_writes_nothing(): void
     {
+        // No bus broadcasts without saying which route, school buses included.
         $world = $this->makeWorld();
         Sanctum::actingAs($this->driver($world));
 
         $this->postJson(self::PING, ['latitude' => -1.20, 'longitude' => 36.93])
-            ->assertStatus(202)
-            ->assertJsonPath('live', true)
-            ->assertJsonPath('bookable', false)
-            ->assertJsonPath('reason', 'no_route');
+            ->assertStatus(422)
+            ->assertJsonPath('reason', 'route_required');
+        $this->assertDatabaseMissing('vehicle_locations', ['vehicle_id' => $world['vehicle']->id]);
     }
 
     #[Test]
-    public function naming_a_trip_that_has_ended_says_so(): void
+    public function naming_a_trip_that_has_ended_without_a_route_is_refused(): void
     {
         // What the app does: it broadcasts against the trip it was given and
         // stops sending the route, so it keeps naming the trip after it ends.
@@ -73,9 +73,8 @@ final class PingSaysWhetherBookableTest extends QueueTestCase
         Sanctum::actingAs($this->driver($world));
 
         $this->postJson(self::PING, ['latitude' => -1.20, 'longitude' => 36.93, 'queue_id' => $run->id])
-            ->assertStatus(202)
-            ->assertJsonPath('bookable', false)
-            ->assertJsonPath('reason', 'trip_ended');
+            ->assertStatus(422)
+            ->assertJsonPath('reason', 'route_required');
     }
 
     #[Test]
@@ -108,7 +107,7 @@ final class PingSaysWhetherBookableTest extends QueueTestCase
     }
 
     #[Test]
-    public function naming_a_stage_queue_says_so(): void
+    public function naming_a_stage_queue_without_a_route_is_refused(): void
     {
         $world = $this->makeWorld();
         $stage = $this->makeQueue($world['vehicle'], $world['terminus'], $world['route'],
@@ -116,9 +115,8 @@ final class PingSaysWhetherBookableTest extends QueueTestCase
         Sanctum::actingAs($this->driver($world));
 
         $this->postJson(self::PING, ['latitude' => -1.20, 'longitude' => 36.93, 'queue_id' => $stage->id])
-            ->assertStatus(202)
-            ->assertJsonPath('bookable', false)
-            ->assertJsonPath('reason', 'stage_queue');
+            ->assertStatus(422)
+            ->assertJsonPath('reason', 'route_required');
     }
 
     #[Test]

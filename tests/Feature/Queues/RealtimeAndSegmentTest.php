@@ -263,17 +263,18 @@ final class RealtimeAndSegmentTest extends QueueTestCase
         //
         // Going live is a driver saying "I am here, on this route"; the queue is
         // a separate fact about the stage.
+        // Since 2026-12-03 the route is required: the route, not a stage queue.
+        $this->makeQueueStatus('Active', 'Active');
         $world = $this->makeWorld();
         Sanctum::actingAs($this->assignedDriver($world));
 
         $this->postJson('/api/v1/auth/book_a_ride/location', [
-            'latitude' => -1.2833, 'longitude' => 36.8167,
+            'latitude' => -1.2833, 'longitude' => 36.8167, 'route_id' => $world['route']->id,
         ])->assertStatus(202)->assertJsonPath('status', 'broadcasting');
 
         $this->assertDatabaseHas('vehicle_locations', [
             'vehicle_id' => $world['vehicle']->id,
             'broadcasting' => true,
-            'queue_id' => null,
         ]);
     }
 
@@ -284,11 +285,12 @@ final class RealtimeAndSegmentTest extends QueueTestCase
         // so a driver who ended their trip and then tried to go offline had
         // nothing left to resolve -- the stop was refused and the bus kept
         // showing as broadcasting until the record went stale on its own.
+        $this->makeQueueStatus('Active', 'Active');
         $world = $this->makeWorld();
         Sanctum::actingAs($this->assignedDriver($world));
 
         $this->postJson('/api/v1/auth/book_a_ride/location', [
-            'latitude' => -1.2833, 'longitude' => 36.8167,
+            'latitude' => -1.2833, 'longitude' => 36.8167, 'route_id' => $world['route']->id,
         ])->assertStatus(202);
 
         $this->postJson('/api/v1/auth/book_a_ride/location/stop')->assertOk();
@@ -432,14 +434,13 @@ final class RealtimeAndSegmentTest extends QueueTestCase
         // uses to decide whether to wait at the stage.
         $world = $this->makeWorld();
 
-        // An assigned DRIVER, not the owner. With no queue there is nothing to
-        // authorise against but the caller's own assignment, and makeWorld's
-        // owner holds none — in production owners are attached through the same
-        // vehicle_users table, so this is a fixture detail rather than a rule.
-        Sanctum::actingAs($this->assignedDriver($world));
-        $this->postJson('/api/auth/book_a_ride/location', [
-            'latitude' => -1.2921, 'longitude' => 36.8219,
-        ])->assertStatus(202);
+        // A ping can no longer leave a fresh fix with no trip (the route is
+        // required), but a run closed under a still-fresh fix still can.
+        \App\Models\VehicleLocation::create([
+            'vehicle_id' => $world['vehicle']->id, 'route_id' => $world['route']->id, 'queue_id' => null,
+            'latitude' => -1.2921, 'longitude' => 36.8219, 'heading' => 0,
+            'broadcasting' => true, 'recorded_at' => now(),
+        ]);
 
         $item = $this->firstNearby($world);
 

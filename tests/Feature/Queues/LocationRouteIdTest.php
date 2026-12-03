@@ -150,22 +150,18 @@ final class LocationRouteIdTest extends QueueTestCase
     }
 
     #[Test]
-    public function a_ping_with_neither_queue_nor_route_still_records_a_position(): void
+    public function a_ping_with_neither_queue_nor_route_is_refused(): void
     {
-        // Being live and being on a trip are independent — the controller says so
-        // explicitly. A bus with no route context is still on the map.
+        // No route, no broadcast: the bus is not put on the map.
         $world = $this->makeWorld();
 
         Sanctum::actingAs($this->crew($world));
         $this->postJson(self::URL, [
             'latitude' => -1.2833,
             'longitude' => 36.8167,
-        ])->assertStatus(202);
+        ])->assertStatus(422)->assertJsonPath('reason', 'route_required');
 
-        $location = VehicleLocation::where('vehicle_id', $world['vehicle']->id)->first();
-
-        $this->assertNotNull($location);
-        $this->assertTrue((bool) $location->broadcasting);
+        $this->assertNull(VehicleLocation::where('vehicle_id', $world['vehicle']->id)->first());
     }
 
     #[Test]
