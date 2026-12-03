@@ -6,6 +6,7 @@ namespace App\Services\Fares;
 
 use App\Models\BusFare;
 use App\Models\BusFareChange;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Crew-set fares, read per request (one indexed query) rather than through
@@ -48,16 +49,24 @@ final class BusFares
         return self::load([$vehicleId], $routeId)[$vehicleId][$routeId] ?? [];
     }
 
-    /** Set one leg's price on this bus, and log it. */
+    /** Set one leg's price on this bus, and log it: both or neither. */
     public static function set(int $vehicleId, ?int $saccoId, int $routeId, int $from, int $to, float $amount, ?int $userId): void
     {
-        $row = BusFare::query()->firstOrNew([
-            'vehicle_id' => $vehicleId, 'route_id' => $routeId, 'from_place_id' => $from, 'to_place_id' => $to,
-        ]);
-        $old = $row->exists ? (float) $row->amount : null;
-        $row->forceFill(['amount' => $amount, 'set_by' => $userId])->save();
+        $key = ['vehicle_id' => $vehicleId, 'route_id' => $routeId, 'from_place_id' => $from, 'to_place_id' => $to];
 
-        self::log($vehicleId, $saccoId, $routeId, $from, $to, $old, $amount, $userId);
+        DB::transaction(function () use ($key, $vehicleId, $saccoId, $routeId, $from, $to, $amount, $userId): void {
+            // A first price inserts; insertOrIgnore so two at once cannot 500 on
+            // the unique index. Otherwise lock the row and log what it was.
+            $inserted = BusFare::query()->insertOrIgnore([$key + ['amount' => $amount, 'set_by' => $userId, 'created_at' => now(), 'updated_at' => now()]]);
+            $old = null;
+            if ($inserted === 0) {
+                $row = BusFare::query()->where($key)->lockForUpdate()->firstOrFail();
+                $old = (float) $row->amount;
+                $row->forceFill(['amount' => $amount, 'set_by' => $userId])->save();
+            }
+
+            self::log($vehicleId, $saccoId, $routeId, $from, $to, $old, $amount, $userId);
+        });
     }
 
     /**
@@ -67,18 +76,25 @@ final class BusFares
      */
     public static function reset(int $vehicleId, ?int $saccoId, int $routeId, ?int $from, ?int $to, ?int $userId): int
     {
-        $rows = BusFare::query()
-            ->where('vehicle_id', $vehicleId)
-            ->where('route_id', $routeId)
-            ->when($from !== null, fn ($q) => $q->where('from_place_id', $from)->where('to_place_id', $to))
-            ->get();
+        return DB::transaction(function () use ($vehicleId, $saccoId, $routeId, $from, $to, $userId): int {
+            $rows = BusFare::query()
+                ->where('vehicle_id', $vehicleId)
+                ->where('route_id', $routeId)
+                ->when($from !== null, fn ($q) => $q->where('from_place_id', $from)->where('to_place_id', $to))
+                ->lockForUpdate()
+                ->get();
 
-        foreach ($rows as $row) {
-            self::log($vehicleId, $saccoId, $routeId, (int) $row->from_place_id, (int) $row->to_place_id, (float) $row->amount, null, $userId);
-            $row->delete();
-        }
+            $count = 0;
+            foreach ($rows as $row) {
+                // Only what this call actually removed is logged.
+                if (BusFare::query()->whereKey($row->id)->delete() === 1) {
+                    self::log($vehicleId, $saccoId, $routeId, (int) $row->from_place_id, (int) $row->to_place_id, (float) $row->amount, null, $userId);
+                    $count++;
+                }
+            }
 
-        return $rows->count();
+            return $count;
+        });
     }
 
     private static function log(int $vehicleId, ?int $saccoId, int $routeId, int $from, int $to, ?float $old, ?float $new, ?int $userId): void

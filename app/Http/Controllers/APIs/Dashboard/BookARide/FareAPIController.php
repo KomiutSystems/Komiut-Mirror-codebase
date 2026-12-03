@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\APIs\Dashboard\BookARide;
 
 use App\Http\Controllers\Controller;
+use App\Models\BusFare;
 use App\Models\Vehicle;
 use App\Services\Fares\FareResolver;
 use Illuminate\Http\Request;
@@ -58,10 +59,15 @@ class FareAPIController extends Controller
         // bare float cannot distinguish "this leg is priced at 60/=" from "this
         // leg is not priced, so here is the whole-route 150/=" — and those are
         // very different things to show a passenger boarding at Ruiru.
-        // A bus of another SACCO is not this fare's bus: price it as the SACCO's.
-        $vehicleId = $request->filled('vehicle_id')
-            && (int) Vehicle::withoutGlobalScopes()->whereKey((int) $request->vehicle_id)->value('sacco_id') === (int) $request->sacco_id
-            ? (int) $request->vehicle_id : null;
+        // A bus named must be this SACCO's: quoting another's bus at this
+        // SACCO's price would show one number and charge another.
+        $vehicleId = null;
+        if ($request->filled('vehicle_id')) {
+            $vehicleId = (int) $request->vehicle_id;
+            if ((int) Vehicle::withoutGlobalScopes()->whereKey($vehicleId)->value('sacco_id') !== (int) $request->sacco_id) {
+                return response()->json(['error' => 'That bus does not run for this SACCO.'], 422);
+            }
+        }
         $quote = $fares->quoteForBus($vehicleId, (int) $request->sacco_id, (int) $request->route_id, $fromId, $toId);
 
         if ($quote['amount'] === null) {
@@ -95,6 +101,12 @@ class FareAPIController extends Controller
             'usual' => $quote['usual'],
             'set_by_crew' => in_array($quote['source'], ['crew', 'crew_scaled'], true),
             'set_at' => $quote['set_at'],
+            // No bus named and some crew on this route price their own: this
+            // is the SACCO's fare, and the bus picked may charge differently.
+            'may_vary_by_bus' => $vehicleId === null && BusFare::query()
+                ->where('route_id', (int) $request->route_id)
+                ->whereIn('vehicle_id', Vehicle::withoutGlobalScopes()->where('sacco_id', (int) $request->sacco_id)->select('id'))
+                ->exists(),
         ]]);
     }
 }

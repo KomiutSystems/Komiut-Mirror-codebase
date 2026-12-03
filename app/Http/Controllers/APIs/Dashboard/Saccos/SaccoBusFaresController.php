@@ -47,16 +47,15 @@ class SaccoBusFaresController extends Controller
             return $this->foreignSaccoDenied();
         }
 
-        $rows = BusFare::query()
+        $page = BusFare::query()
             ->whereIn('vehicle_id', $this->fleet($saccoId))
             ->when($request->filled('vehicle_id'), fn ($q) => $q->where('vehicle_id', (int) $request->vehicle_id))
             ->orderByDesc('updated_at')
-            ->limit(500)
-            ->get();
+            ->paginate(100);
 
-        $names = $this->names($rows);
+        $names = $this->names(collect($page->items()));
 
-        return response()->json(['fares' => $rows->map(fn (BusFare $f) => [
+        return response()->json(['current_page' => $page->currentPage(), 'last_page' => $page->lastPage(), 'total' => $page->total(), 'fares' => collect($page->items())->map(fn (BusFare $f) => [
             'vehicle' => $names['vehicles'][$f->vehicle_id] ?? ['id' => (int) $f->vehicle_id, 'plate' => null],
             'route' => ['id' => (int) $f->route_id, 'name' => $names['routes'][$f->route_id] ?? null],
             'from' => ['id' => (int) $f->from_place_id, 'name' => $names['places'][$f->from_place_id] ?? null],

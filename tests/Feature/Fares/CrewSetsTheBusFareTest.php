@@ -7,9 +7,12 @@ namespace Tests\Feature\Fares;
 use App\Enums\UserType;
 use App\Models\Booking;
 use App\Models\BusFareChange;
+use App\Models\RouteFare;
+use App\Models\SaccoRoute;
 use App\Models\User;
 use App\Models\Vehicle;
 use App\Models\VehicleUser;
+use App\Services\Fares\FareResolver;
 use Laravel\Sanctum\Sanctum;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Queues\QueueTestCase;
@@ -224,5 +227,68 @@ final class CrewSetsTheBusFareTest extends QueueTestCase
 
         $route = collect($this->getJson('/api/v1/auth/driver/routes')->assertOk()->json('routes'))->firstWhere('id', $w['route']->id);
         $this->assertSame([260.0, 200.0], [(float) $route['fare'], (float) $route['usual_fare']]);
+    }
+
+    #[Test]
+    public function a_leg_the_sacco_priced_keeps_its_price_when_the_sacco_has_no_whole_route_fare(): void
+    {
+        $w = $this->world();
+        SaccoRoute::withoutGlobalScopes()->where('route_id', $w['route']->id)->update(['amount' => 0]);
+        app(FareResolver::class)->forget($w['sacco']->id, $w['route']->id);
+        Sanctum::actingAs($this->crew($w));
+        $this->putJson(self::FARES, ['route_id' => $w['route']->id, 'amount' => 300])->assertOk();
+
+        Sanctum::actingAs($this->passenger());
+        $this->assertSame(100.0, (float) $this->fare($w, $w['from'], $w['mid'], $w['vehicle'])['amount']);
+        $this->assertSame(300.0, (float) $this->fare($w, $w['from'], $w['to'], $w['vehicle'])['amount']);
+    }
+
+    #[Test]
+    public function a_free_leg_stays_free_and_the_sacco_fare_typed_back_moves_nothing(): void
+    {
+        $w = $this->world();
+        $free = $this->makePlace('Free '.$this->nextSequence());
+        $this->makeRouteStage($w['route'], $free, 10);
+        $this->makeRouteFare($w['sacco'], $w['route'], $w['from'], $free, 0);
+        RouteFare::withoutGlobalScopes()->where('to_place_id', $w['mid']->id)->update(['amount' => 45]);
+        app(FareResolver::class)->forget($w['sacco']->id, $w['route']->id);
+        Sanctum::actingAs($this->crew($w));
+        $this->putJson(self::FARES, ['route_id' => $w['route']->id, 'amount' => 400])->assertOk();
+
+        Sanctum::actingAs($this->passenger());
+        $this->assertSame(0.0, (float) $this->fare($w, $w['from'], $free, $w['vehicle'])['amount']);
+
+        Sanctum::actingAs($this->crew($w));
+        $this->putJson(self::FARES, ['route_id' => $w['route']->id, 'amount' => 200])->assertOk();
+        Sanctum::actingAs($this->passenger());
+        $this->assertSame(45.0, (float) $this->fare($w, $w['from'], $w['mid'], $w['vehicle'])['amount']);
+    }
+
+    #[Test]
+    public function a_quote_without_the_bus_says_it_may_vary_and_a_changed_fare_is_not_charged(): void
+    {
+        $w = $this->world();
+        Sanctum::actingAs($this->crew($w));
+        $this->putJson(self::FARES, ['route_id' => $w['route']->id, 'amount' => 300])->assertOk();
+        $this->putJson(self::FARES, ['route_id' => $w['route']->id, 'amount' => 250.5])->assertStatus(400);
+
+        Sanctum::actingAs($this->passenger());
+        $this->assertTrue($this->fare($w, $w['from'], $w['to'])['may_vary_by_bus']);
+        $this->assertFalse($this->fare($w, $w['from'], $w['to'], $w['vehicle'])['may_vary_by_bus']);
+
+        $stranger = $this->makeWorld()['vehicle'];
+        $this->getJson('/api/v1/auth/book_a_ride/fare?'.http_build_query([
+            'sacco_id' => $w['sacco']->id, 'route_id' => $w['route']->id, 'vehicle_id' => $stranger->id,
+        ]))->assertStatus(422);
+
+        // Shown 200 (the SACCO's), the bus now charges 300: refused, not charged.
+        $this->postJson('/api/v1/auth/book_a_ride/booking/add', [
+            'id' => $w['run']->id, 'passengers' => 1, 'name' => 'Akinyi', 'phone' => '0722123456', 'expected_fare' => 200,
+        ])->assertStatus(409)->assertJsonPath('reason', 'fare_changed')->assertJsonPath('fare', 300);
+        $this->assertSame(0, Booking::withoutGlobalScopes()->where('queue_id', $w['run']->id)->count());
+
+        $this->postJson('/api/v1/auth/book_a_ride/booking/add', [
+            'id' => $w['run']->id, 'passengers' => 1, 'name' => 'Akinyi', 'phone' => '0722123456', 'expected_fare' => 300,
+        ])->assertOk()->assertJsonPath('amount', 300);
     }
 }

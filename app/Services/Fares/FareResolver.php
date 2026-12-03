@@ -53,6 +53,9 @@ use Illuminate\Support\Facades\Cache;
  */
 final class FareResolver
 {
+    /** @var array<string, array<string, mixed>> */
+    private array $memo = [];
+
     /**
      * @param  CarbonInterface|null  $at  The moment to price at. Defaults to now.
      *                                    Passing it explicitly is what makes peak
@@ -190,7 +193,14 @@ final class FareResolver
         ?CarbonInterface $at = null,
         ?array $crew = null,
     ): array {
-        $base = $this->quote($saccoId, $routeId, $fromPlaceId, $toPlaceId, $at);
+        // No stops named means the whole run: price the route's own ends, as
+        // both booking flows do, not the flat fare a priced ends pair overrides.
+        $bundle = $this->bundle($saccoId, $routeId);
+        $ends = $bundle['endpoints'];
+        $from = $fromPlaceId ?? $ends['from'];
+        $to = $toPlaceId ?? $ends['to'];
+
+        $base = $this->quote($saccoId, $routeId, $from, $to, $at);
         $sacco = $base + ['usual' => $base['amount'], 'set_at' => null];
 
         if ($vehicleId === null) {
@@ -201,10 +211,6 @@ final class FareResolver
         if ($crew === []) {
             return $sacco;
         }
-
-        $ends = $this->bundle($saccoId, $routeId)['endpoints'];
-        $from = $fromPlaceId ?? $ends['from'];
-        $to = $toPlaceId ?? $ends['to'];
 
         if ($from !== null && $to !== null && isset($crew[$from.':'.$to])) {
             return [
@@ -218,8 +224,15 @@ final class FareResolver
             return $sacco;
         }
 
-        $saccoWhole = $this->quote($saccoId, $routeId, $ends['from'], $ends['to'], $at)['amount'];
-        if ($base['amount'] !== null && $saccoWhole !== null && $saccoWhole > 0) {
+        // A leg the SACCO priced keeps a SACCO-shaped price: scaled when there
+        // is a whole-route price to scale against, else as the SACCO set it. A
+        // free leg stays free, and a crew fare equal to the SACCO's moves nothing.
+        if ($base['amount'] !== null) {
+            $saccoWhole = $this->quote($saccoId, $routeId, $ends['from'], $ends['to'], $at)['amount'];
+            if ($base['amount'] <= 0 || $saccoWhole === null || $saccoWhole <= 0 || (float) $whole['amount'] === (float) $saccoWhole) {
+                return $sacco;
+            }
+
             return [
                 'amount' => self::roundFare($base['amount'] * $whole['amount'] / $saccoWhole),
                 'source' => 'crew_scaled', 'is_fallback' => $base['is_fallback'],
@@ -227,11 +240,12 @@ final class FareResolver
             ];
         }
 
-        // Nothing of the SACCO's to scale: the crew's whole-route price stands in.
+        // The SACCO has no price for this leg at all: the crew's whole-route
+        // price stands in, flagged as the whole-route fare on a partial leg.
         return [
             'amount' => $whole['amount'], 'source' => 'crew',
-            'is_fallback' => $this->isPartialLeg($this->bundle($saccoId, $routeId), $from, $to),
-            'period' => null, 'usual' => $base['amount'], 'set_at' => $whole['set_at'],
+            'is_fallback' => $this->isPartialLeg($bundle, $from, $to),
+            'period' => null, 'usual' => null, 'set_at' => $whole['set_at'],
         ];
     }
 
@@ -333,7 +347,9 @@ final class FareResolver
      */
     public function bundle(int $saccoId, int $routeId): array
     {
-        return $this->store()->remember(
+        // Memoised per instance: the driver fare sheet quotes every leg of a
+        // route, and each quote would otherwise refetch the bundle from Redis.
+        return $this->memo[$saccoId.':'.$routeId] ??= $this->store()->remember(
             $this->cacheKey($saccoId, $routeId),
             (int) config('booking.fare_cache_ttl', 3600),
             function () use ($saccoId, $routeId): array {
@@ -430,6 +446,7 @@ final class FareResolver
     /** Drop the cached bundle after a SACCO edits a fare. */
     public function forget(int $saccoId, int $routeId): void
     {
+        unset($this->memo[$saccoId.':'.$routeId]);
         $this->store()->forget($this->cacheKey($saccoId, $routeId));
     }
 

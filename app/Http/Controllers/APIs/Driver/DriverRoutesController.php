@@ -7,6 +7,7 @@ namespace App\Http\Controllers\APIs\Driver;
 use App\Http\Controllers\Concerns\ResolvesDriverVehicle;
 use App\Http\Controllers\Controller;
 use App\Models\SaccoRoute;
+use App\Services\Fares\BusFares;
 use App\Services\Fares\FareResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -45,6 +46,7 @@ class DriverRoutesController extends Controller
             return $this->noAssignment();
         }
 
+        $crew = BusFares::load([(int) $vehicle->id])[(int) $vehicle->id] ?? [];
         $routes = SaccoRoute::withoutGlobalScopes()
             ->with(['route.from', 'route.to'])
             ->where('sacco_id', $vehicle->sacco_id)
@@ -63,7 +65,7 @@ class DriverRoutesController extends Controller
                     'name' => optional($saccoRoute->route->to)->name,
                 ],
                 // This bus's whole-route price: its crew's if they set one.
-                'fare' => $fares->resolveForBus((int) $vehicle->id, (int) $vehicle->sacco_id, (int) $saccoRoute->route->id, null, null) ?? (float) $saccoRoute->amount,
+                'fare' => $fares->quoteForBus((int) $vehicle->id, (int) $vehicle->sacco_id, (int) $saccoRoute->route->id, null, null, null, $crew[(int) $saccoRoute->route->id] ?? [])['amount'] ?? (float) $saccoRoute->amount,
                 'usual_fare' => (float) $saccoRoute->amount,
             ])->values();
 

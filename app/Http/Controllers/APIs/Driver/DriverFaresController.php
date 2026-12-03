@@ -7,7 +7,6 @@ namespace App\Http\Controllers\APIs\Driver;
 use App\Enums\UserType;
 use App\Http\Controllers\Concerns\ResolvesDriverVehicle;
 use App\Http\Controllers\Controller;
-use App\Models\Route;
 use App\Models\RouteStage;
 use App\Models\SaccoRoute;
 use App\Models\Vehicle;
@@ -96,7 +95,7 @@ class DriverFaresController extends Controller
 
         $v = Validator::make($request->all(), [
             'route_id' => 'required|integer|min:1',
-            'amount' => 'required|numeric|min:1|max:'.self::MAX_AMOUNT,
+            'amount' => 'required|integer|min:1|max:'.self::MAX_AMOUNT,
             'from_id' => 'nullable|integer|min:1|required_with:to_id',
             'to_id' => 'nullable|integer|min:1|required_with:from_id',
         ]);
@@ -110,12 +109,12 @@ class DriverFaresController extends Controller
             return $this->notYourRoute();
         }
 
-        $leg = $this->leg($routeId, $stops, $request);
+        $leg = $this->leg((int) $vehicle->sacco_id, $routeId, $stops, $request);
         if ($leg === null) {
             return response()->json(['error' => 'Pick two stops on this route, the pickup before the drop-off.'], 422);
         }
 
-        BusFares::set((int) $vehicle->id, $vehicle->sacco_id === null ? null : (int) $vehicle->sacco_id, $routeId, $leg[0], $leg[1], round((float) $request->amount, 2), (int) auth()->id());
+        BusFares::set((int) $vehicle->id, $vehicle->sacco_id === null ? null : (int) $vehicle->sacco_id, $routeId, $leg[0], $leg[1], (float) (int) $request->amount, (int) auth()->id());
 
         return response()->json($this->sheet($vehicle, $routeId, $stops));
     }
@@ -212,14 +211,14 @@ class DriverFaresController extends Controller
      * @param  list<array{id: int, name: string}>  $stops
      * @return array{0: int, 1: int}|null
      */
-    private function leg(int $routeId, array $stops, Request $request): ?array
+    private function leg(int $saccoId, int $routeId, array $stops, Request $request): ?array
     {
         $order = array_flip(array_column($stops, 'id'));
         if (count($stops) < 2) {
             return null;
         }
         if (! $request->filled('from_id')) {
-            return $this->ends($routeId);
+            return $this->ends($saccoId, $routeId);
         }
 
         $from = (int) $request->from_id;
@@ -250,7 +249,7 @@ class DriverFaresController extends Controller
             }
         }
 
-        $ends = $this->ends($routeId);
+        $ends = $this->ends($saccoId, $routeId);
         $whole = $ends === null ? null : $this->fares->quoteForBus((int) $vehicle->id, $saccoId, $routeId, $ends[0], $ends[1], null, $crew);
 
         return [
@@ -273,11 +272,13 @@ class DriverFaresController extends Controller
      *
      * @return array{0: int, 1: int}|null
      */
-    private function ends(int $routeId): ?array
+    private function ends(int $saccoId, int $routeId): ?array
     {
-        $route = Route::withoutGlobalScopes()->whereKey($routeId)->first(['from_id', 'to_id']);
+        // The same ends quoteForBus() scales on, so the row written here is
+        // the one it reads.
+        $ends = $this->fares->bundle($saccoId, $routeId)['endpoints'];
 
-        return $route?->from_id === null || $route->to_id === null ? null : [(int) $route->from_id, (int) $route->to_id];
+        return $ends['from'] === null || $ends['to'] === null ? null : [$ends['from'], $ends['to']];
     }
 
     private function notYourRoute(): JsonResponse

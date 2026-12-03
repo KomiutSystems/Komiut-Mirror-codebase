@@ -279,6 +279,7 @@ class BookARideQueuesAPIController extends Controller
      * @bodyParam phone string required Payer phone (10–12 digits). Example: 0712345678
      * @bodyParam fromId integer Pickup stop (place) id; defaults to the route origin. Example: 12
      * @bodyParam toId integer Dropoff stop (place) id; defaults to the route destination. Example: 18
+     * @bodyParam expected_fare number The per-seat fare the passenger was shown; a different current fare is refused with 409 `fare_changed` and the new `fare`. Example: 120
      * @bodyParam payment_method string The chosen rail: mpesa, ncba_till, coop_till, wallet or loyalty_points. Example: mpesa
      * @bodyParam booking_id integer Existing booking id to amend instead of creating. Example: 41
      *
@@ -300,6 +301,10 @@ class BookARideQueuesAPIController extends Controller
             'phone' => 'required|digits_between:10,12',
             'fromId' => 'integer|min:0|nullable',
             'toId' => 'integer|min:0|nullable',
+            // The per-seat fare the passenger was shown. Send it: a crew can
+            // change their bus's price at any moment, and a mismatch is refused
+            // with the new fare rather than charged.
+            'expected_fare' => 'nullable|numeric|min:0',
             'payment_method' => ['nullable', Rule::in(array_column(PaymentMethod::cases(), 'value'))],
         ]);
         if ($validator->fails()) {
@@ -390,6 +395,13 @@ class BookARideQueuesAPIController extends Controller
                 );
                 if ($farePerSeat === null) {
                     return ['status' => 422, 'body' => ['error' => 'No fare is set for this route yet. Please contact the SACCO.']];
+                }
+                if ($request->filled('expected_fare') && abs((float) $request->expected_fare - (float) $farePerSeat) >= 0.01) {
+                    return ['status' => 409, 'body' => [
+                        'error' => 'The fare on this bus has changed. Please confirm the new fare.',
+                        'reason' => 'fare_changed',
+                        'fare' => (float) $farePerSeat,
+                    ]];
                 }
 
                 // bookings.amount IS THE WHOLE FARE: per-seat fare x seats. It
