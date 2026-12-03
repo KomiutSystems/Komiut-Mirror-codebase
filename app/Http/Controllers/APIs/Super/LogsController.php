@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\APIs\Super;
 
+use App\Http\Controllers\Concerns\PaginatesResults;
 use App\Http\Controllers\Controller;
 use App\Models\ApplicationLog;
 use App\Models\RequestLog;
@@ -25,6 +26,8 @@ use Illuminate\Pagination\LengthAwarePaginator;
  */
 class LogsController extends Controller
 {
+    use PaginatesResults;
+
     /** GET logs/http?status=&path=&user_id=&from=&to= — the HTTP request feed, newest first. */
     public function http(Request $request): JsonResponse
     {
@@ -37,7 +40,7 @@ class LogsController extends Controller
             ->when($request->filled('to'), fn (Builder $q) => $q->where('created_at', '<=', $request->input('to')))
             ->orderByDesc('id');
 
-        $page = $query->paginate($this->pageSize($request));
+        $page = $this->pageOf($query, $request, $this->pageSize($request));
 
         return $this->paginated($page, array_map(
             fn (RequestLog $row) => [
@@ -67,7 +70,7 @@ class LogsController extends Controller
             ->when($request->filled('to'), fn (Builder $q) => $q->where('created_at', '<=', $request->input('to')))
             ->orderByDesc('id');
 
-        $page = $query->paginate($this->pageSize($request));
+        $page = $this->pageOf($query, $request, $this->pageSize($request));
 
         return $this->paginated($page, array_map(
             fn (ApplicationLog $row) => [

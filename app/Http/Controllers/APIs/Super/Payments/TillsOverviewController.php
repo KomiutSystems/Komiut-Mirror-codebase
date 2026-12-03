@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\APIs\Super\Payments;
 
+use App\Http\Controllers\Concerns\PaginatesResults;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\Super\SlimPage;
 use App\Models\AuditLog;
 use App\Models\Sacco;
 use App\Models\Transaction;
 use App\Models\Vehicle;
+use App\Services\Cache\ScopedCache;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -22,13 +25,17 @@ use Illuminate\Pagination\LengthAwarePaginator;
  */
 final class TillsOverviewController extends Controller
 {
+    use PaginatesResults;
+
+    public const BUCKET = 'super:tills';
+
     /**
      * One row per till_number, cross-brand. `is_conflict` is computed over the
      * FULL unfiltered grouping (a till shared across brands must still show as
      * a conflict even when a brand filter is applied) — display filters are
      * applied only after that.
      */
-    public function index(Request $request): JsonResource
+    public function index(Request $request): JsonResponse
     {
         $validated = $request->validate([
             'brand' => 'nullable|string',
@@ -38,6 +45,28 @@ final class TillsOverviewController extends Controller
             'per_page' => 'nullable|integer',
         ]);
 
+        // 60 s: a scan of every tilled vehicle plus a volume SUM per row.
+        // Busted when a bank till request is applied.
+        $payload = ScopedCache::remember(
+            self::BUCKET,
+            [
+                'brand' => $request->input('brand'),
+                'sacco_id' => $request->input('sacco_id'),
+                'q' => $request->input('q'),
+                'conflict' => $request->has('conflict') ? $request->boolean('conflict') : null,
+                'per_page' => $validated['per_page'] ?? null,
+                'page' => (int) $request->input('page', 1),
+            ],
+            60,
+            fn (): array => $this->overview($request, $validated),
+        );
+
+        return response()->json($payload);
+    }
+
+    /** @param  array<string,mixed>  $validated */
+    private function overview(Request $request, array $validated): array
+    {
         $groups = Vehicle::query()
             ->whereNotNull('till_number')
             ->where('till_number', '!=', '')
@@ -107,9 +136,10 @@ final class TillsOverviewController extends Controller
             return $r;
         });
 
-        $paginator = new LengthAwarePaginator($items, $total, $perPage, $page);
+        $out = SlimPage::of(new LengthAwarePaginator($items, $total, $perPage, $page))->toArray($request);
+        $out['data'] = collect($out['data'])->all();
 
-        return SlimPage::of($paginator);
+        return $out;
     }
 
     /**
@@ -143,7 +173,8 @@ final class TillsOverviewController extends Controller
             ->orderByDesc('created_at')
             ->orderByDesc('id');
 
-        $paginator = $query->paginate($perPage);
+        // Live total: audit-log data is never cached.
+        $paginator = $this->pageOf($query, $request, $perPage, countTtl: 0);
 
         // Batch-resolve sacco names for the page — data carries saccoId, not name.
         $saccoIds = collect($paginator->items())

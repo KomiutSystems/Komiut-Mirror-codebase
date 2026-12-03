@@ -32,14 +32,15 @@ class LogHttpRequests
     /**
      * POSTs that are not someone changing something, or are called so often
      * that recording every hit is pure cost: Safaricom and bank confirmations
-     * (their full bodies are kept in mpesa_logs anyway), the driver's location
-     * ping (every few seconds per live bus) and the app's profile fetch, which
+     * (their full bodies are kept in mpesa_logs anyway), the driver's and boda
+     * rider's location pings (every few seconds each) and the app's profile fetch, which
      * is a POST. Sampled like any routine request.
      */
     private const HOT_PATHS = [
         '#(^|/)confirmation(_new)?(/|$)#',
         '#(^|/)coop/(payments|mpesa)$#',
         '#book_a_ride/location#',
+        '#(^|/)boda/rider/location$#',
         '#(^|/)auth/user$#',
     ];
 

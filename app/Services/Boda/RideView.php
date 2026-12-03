@@ -80,7 +80,7 @@ final class RideView
      */
     public static function rider(BodaRider $rider): array
     {
-        $presence = $rider->relationLoaded('presence') ? $rider->presence : $rider->presence()->first();
+        $presence = app(Presence::class)->live($rider);
 
         return [
             'id' => (int) $rider->id,
@@ -130,7 +130,8 @@ final class RideView
     private static function riderCard(BodaRide $ride, BodaRider $rider, bool $live): array
     {
         $user = $rider->relationLoaded('user') ? $rider->user : $rider->user()->first();
-        $p = $rider->relationLoaded('presence') ? $rider->presence : $rider->presence()->first();
+        // The live fix only while it is shown: Postgres lags Redis by up to the persist interval.
+        $p = $live ? app(Presence::class)->live($rider) : null;
 
         return [
             'id' => (int) $rider->id,

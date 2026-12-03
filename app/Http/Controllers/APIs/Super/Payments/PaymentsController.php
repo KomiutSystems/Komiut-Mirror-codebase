@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\APIs\Super\Payments;
 
+use App\Http\Controllers\Concerns\PaginatesResults;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\Super\SlimPage;
 use App\Models\Mpesa;
 use App\Models\Transaction;
+use App\Services\Cache\ScopedCache;
 use App\Services\Sql\PlateSql;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
@@ -44,6 +46,8 @@ use Illuminate\Support\Facades\DB;
  */
 final class PaymentsController extends Controller
 {
+    use PaginatesResults;
+
     public function index(Request $request): JsonResource
     {
         $validated = $request->validate([
@@ -61,10 +65,10 @@ final class PaymentsController extends Controller
         $perPage = max(1, min((int) ($validated['per_page'] ?? 25), 100));
 
         [$paginator, $mapper] = match ($status) {
-            'unreconciled' => [$this->unreconciledQuery($request)->paginate($perPage), fn ($m) => $this->presentUnreconciled($m)],
-            'pending' => [$this->stkQuery($request, pending: true)->paginate($perPage), fn ($r) => $this->presentStk($r, pending: true)],
-            'failed' => [$this->stkQuery($request, pending: false)->paginate($perPage), fn ($r) => $this->presentStk($r, pending: false)],
-            default => [$this->settledQuery($request)->paginate($perPage), fn ($t) => $this->presentSettled($t)],
+            'unreconciled' => [$this->pageOf($this->unreconciledQuery($request), $request, $perPage), fn ($m) => $this->presentUnreconciled($m)],
+            'pending' => [$this->pageOf($this->stkQuery($request, pending: true), $request, $perPage), fn ($r) => $this->presentStk($r, pending: true)],
+            'failed' => [$this->pageOf($this->stkQuery($request, pending: false), $request, $perPage), fn ($r) => $this->presentStk($r, pending: false)],
+            default => [$this->pageOf($this->settledQuery($request), $request, $perPage), fn ($t) => $this->presentSettled($t)],
         };
 
         return SlimPage::of($paginator, $mapper);
@@ -86,6 +90,26 @@ final class PaymentsController extends Controller
             'to' => 'nullable|date',
         ]);
 
+        // 60 s. Keyed on the inputs as sent, never the computed now(). Payments
+        // land continuously and nothing on the console writes here: TTL only.
+        $payload = ScopedCache::remember(
+            'super:payments-summary',
+            [
+                'brand' => $validated['brand'] ?? null,
+                'sacco_id' => $validated['sacco_id'] ?? null,
+                'from' => $validated['from'] ?? null,
+                'to' => $validated['to'] ?? null,
+            ],
+            60,
+            fn (): array => $this->summarise($request, $validated),
+        );
+
+        return response()->json($payload);
+    }
+
+    /** @param  array<string,mixed>  $validated */
+    private function summarise(Request $request, array $validated): array
+    {
         // Default range is a full 30-day window ending NOW, not midnight — a
         // date-only default `to` would silently exclude the rest of today.
         $to = $validated['to'] ?? now();
@@ -153,7 +177,7 @@ final class PaymentsController extends Controller
             ->get();
         $series = $seriesRows->map(fn ($r) => [$r->d, (float) $r->total])->values()->all();
 
-        return response()->json([
+        return [
             'gross_volume' => round($grossVolume, 2),
             'currency' => 'KES',
             'settled' => $settledCount,
@@ -162,7 +186,7 @@ final class PaymentsController extends Controller
             'unreconciled_value' => round($unreconciledValue, 2),
             'success_rate' => $successRate,
             'series' => $series,
-        ]);
+        ];
     }
 
     private function settledQuery(Request $request)

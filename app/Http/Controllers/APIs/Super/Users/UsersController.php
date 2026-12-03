@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\APIs\Super\Users;
 
+use App\Http\Controllers\Concerns\PaginatesResults;
 use App\Http\Controllers\Controller;
 use App\Models\CarbonCreditAccount;
 use App\Models\LoyaltyAccount;
 use App\Models\User;
+use App\Services\Cache\ScopedCache;
 use App\Services\Sql\LikeSql;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -26,6 +28,11 @@ use Illuminate\Support\Carbon;
  */
 class UsersController extends Controller
 {
+    use PaginatesResults;
+
+    /** The summary block: 60 s, busted by UserActionsController. */
+    public const SUMMARY_BUCKET = 'super:users-summary';
+
     public function index(Request $request): JsonResponse
     {
         $base = User::query()
@@ -44,15 +51,21 @@ class UsersController extends Controller
             ))
             ->when($request->filled('type'), fn ($query) => $query->where('type', $request->input('type')));
 
-        $summary = [
-            'total' => (clone $base)->count(),
-            'active' => (clone $base)->whereNull('suspended_at')->where('status', true)->count(),
-            'suspended' => (clone $base)->whereNotNull('suspended_at')->count(),
-            'privileged' => (clone $base)
-                ->where(function ($q) {
-                    $q->whereIn('type', ['admin', 'superadmin'])->orWhereHas('roles');
-                })->count(),
-        ];
+        // Four COUNTs over users; depends on q/brand/type only, never status or page.
+        $summary = ScopedCache::remember(
+            self::SUMMARY_BUCKET,
+            ['q' => $request->input('q'), 'brand' => $request->input('brand'), 'type' => $request->input('type')],
+            60,
+            fn (): array => [
+                'total' => (clone $base)->count(),
+                'active' => (clone $base)->whereNull('suspended_at')->where('status', true)->count(),
+                'suspended' => (clone $base)->whereNotNull('suspended_at')->count(),
+                'privileged' => (clone $base)
+                    ->where(function ($q) {
+                        $q->whereIn('type', ['admin', 'superadmin'])->orWhereHas('roles');
+                    })->count(),
+            ],
+        );
 
         $list = (clone $base)->with(['sacco:id,name,brand', 'roles:id,name']);
 
@@ -64,7 +77,8 @@ class UsersController extends Controller
         };
 
         $perPage = min((int) $request->input('per_page', 25), 100);
-        $paginator = $list->orderByDesc('id')->paginate($perPage);
+        // Counted live: the console suspends/deletes here and reads straight back.
+        $paginator = $this->pageOf($list->orderByDesc('id'), $request, $perPage, countTtl: 0);
 
         // Two aggregates for the whole page, not a pair of queries per row.
         // Loyalty is a balance PER SACCO, so a passenger who rides two SACCOs

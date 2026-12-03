@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\Concerns;
 
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\Cache;
 
 /**
@@ -48,6 +49,23 @@ trait PaginatesResults
     }
 
     /**
+     * A drop-in for ->paginate($perPage): the rows are read live, the total
+     * comes from pageMeta() and is cached like every other total here.
+     *
+     * The count runs with ORDER BY stripped, as paginate()'s own count does.
+     *
+     * @param  \Illuminate\Database\Eloquent\Builder|\Illuminate\Database\Query\Builder  $query
+     */
+    protected function pageOf($query, Request $request, int $perPage, ?int $countTtl = null): LengthAwarePaginator
+    {
+        $perPage = max($perPage, 1);
+        $meta = $this->pageMeta((clone $query)->reorder(), $request, $perPage, $countTtl);
+        $rows = (clone $query)->forPage($meta['current_page'], $perPage)->get();
+
+        return new LengthAwarePaginator($rows, $meta['total'], $perPage, $meta['current_page']);
+    }
+
+    /**
      * The row count, cached briefly.
      *
      * WHY THIS IS CACHED AND THE PAGE ITSELF IS NOT. On the M-Pesa listing,
@@ -72,8 +90,9 @@ trait PaginatesResults
      * THE KEY is the query's own SQL plus its bindings, so it is impossible for
      * two different result sets to share an entry — the tenant predicate that
      * SaccoScope adds is part of the SQL, and its sacco_id is part of the
-     * bindings. Brand is safe twice over: BrandScope contributes its own
-     * binding, and BrandContext gives each brand its own cache prefix.
+     * bindings. Brand is safe because BrandScope contributes its own binding.
+     * Not because of a cache prefix: BrandContext sets cache.prefix after the
+     * store is built, so every brand shares one keyspace.
      *
      * THE STALENESS is bounded and deliberately one-sided: the ROWS are always
      * read live, so nobody ever sees an out-of-date payment. Only the total can

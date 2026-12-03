@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace App\Http\Controllers\APIs\Super\Directory;
 
 use App\Enums\SaccoClaimStatus;
+use App\Http\Controllers\APIs\Super\Saccos\SaccosController;
+use App\Http\Controllers\Concerns\PaginatesResults;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\Super\SlimPage;
 use App\Models\Sacco;
 use App\Models\SaccoUser;
 use App\Models\User;
 use App\Models\Vehicle;
+use App\Services\Cache\ScopedCache;
 use App\Services\Platform\AuditLogger;
 use App\Services\Platform\PlatformEvent;
 use App\Services\Platform\PlatformNotifier;
@@ -37,6 +40,8 @@ use Illuminate\Support\Facades\DB;
  */
 class DirectoryController extends Controller
 {
+    use PaginatesResults;
+
     /** Only a claimed SACCO has a live account behind it — see SaccoClaimStatus. */
     private const SOURCE_DIRECTORY_IMPORT = ['sasra', 'ntsa'];
 
@@ -57,7 +62,8 @@ class DirectoryController extends Controller
             ->when($request->filled('q'), fn ($q) => $q->where('name', LikeSql::op(), '%'.$request->input('q').'%'))
             ->orderByDesc('created_at');
 
-        $page = $query->paginate($perPage);
+        // Live total: approve/reject/merge drop rows out of this queue.
+        $page = $this->pageOf($query, $request, $perPage, countTtl: 0);
 
         return SlimPage::of($page, fn (Sacco $sacco): array => $this->row($sacco));
     }
@@ -101,6 +107,7 @@ class DirectoryController extends Controller
             // own sacco.status.changed event, same as reject().
             $sacco->forceFill(['status' => 0])->save();
         });
+        ScopedCache::bust(SaccosController::COUNTS_BUCKET);
 
         // AUDIT-FIRST: the merge has no observer trigger of its own.
         $audit = AuditLogger::record(

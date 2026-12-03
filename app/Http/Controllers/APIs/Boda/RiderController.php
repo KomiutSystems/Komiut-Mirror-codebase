@@ -172,9 +172,10 @@ class RiderController extends Controller
      */
     public function location(Request $request): JsonResponse
     {
-        [$rider, $error] = self::resolveRider();
-        if ($error !== null) {
-            return $error;
+        // Cached ~60 s: this runs every few seconds per rider.
+        $rider = $this->presence->riderForUser((int) auth()->id());
+        if ($rider === null) {
+            return response()->json(['error' => 'You are not registered as a rider.', 'reason' => 'not_a_rider'], 403);
         }
 
         $v = Validator::make($request->all(), $this->positionRules() + ['fixed_at' => 'nullable|date']);
@@ -184,16 +185,10 @@ class RiderController extends Controller
 
         // In the app's zone: the column has no offset, so a +03:00 fix must be converted before it is written.
         $fixedAt = $request->filled('fixed_at') ? Carbon::parse((string) $request->input('fixed_at'))->setTimezone((string) config('app.timezone')) : null;
-        $held = $rider->presence()->first();
-        // A late, older fix (a phone flushing its queue) must not move the rider backwards.
-        if ($fixedAt !== null && $held?->recorded_at !== null && $fixedAt->lt($held->recorded_at)) {
-            return response()->json(['accepted' => false, 'ride_id' => $this->presence->openRideIdFor($rider), 'recorded_at' => $held->recorded_at->toIso8601String()], 202);
-        }
+        // A late, older fix (a phone flushing its queue) is refused inside: it must not move the rider backwards.
+        $r = $this->presence->report($rider, (float) $request->input('latitude'), (float) $request->input('longitude'), $fixedAt);
 
-        $p = $this->presence->ping($rider, (float) $request->input('latitude'), (float) $request->input('longitude'), $fixedAt);
-        $rideId = $this->presence->announce($rider, $p);
-
-        return response()->json(['accepted' => true, 'ride_id' => $rideId, 'recorded_at' => $p->recorded_at?->toIso8601String()], 202);
+        return response()->json(['accepted' => $r->accepted, 'ride_id' => $r->rideId, 'recorded_at' => $r->presence->recorded_at?->toIso8601String()], 202);
     }
 
     /**

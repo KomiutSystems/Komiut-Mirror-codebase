@@ -324,6 +324,7 @@ final class Dispatcher
             return DispatchResult::refused(409, 'Finish your current ride before taking another.', 'already_on_a_ride');
         }
 
+        $this->presence->rideAssigned((int) $rider->id, (int) $ride->id);
         $this->changed((int) $ride->id, RideStatus::Accepted);
         $rider->loadMissing('user');
         $this->notify(
@@ -400,6 +401,7 @@ final class Dispatcher
             return DispatchResult::refused(409, 'This ride is already closed.', 'ride_closed', ['status' => $fresh->status->value], $fresh);
         }
 
+        $this->presence->rideReleased($fresh->rider_id !== null ? (int) $fresh->rider_id : null, (int) $fresh->id);
         $this->changed((int) $fresh->id, RideStatus::Cancelled);
         if ($fresh->rider_id !== null) {
             $this->notify($this->riderUserId((int) $fresh->rider_id), 'Ride cancelled', 'The passenger cancelled the ride.', (int) $fresh->id);
@@ -463,6 +465,7 @@ final class Dispatcher
         // From the committed hand-back, never re-read: the next rider may already hold it.
         $view = RideView::forRider($fresh);
 
+        $this->presence->rideReleased((int) $rider->id, (int) $fresh->id);
         $this->changed((int) $fresh->id, RideStatus::Requested);
         $this->notify((int) $fresh->passenger_id, 'Finding you another rider ('.$rider->plate.' cancelled)', 'Your rider cancelled. We are finding you another one.', (int) $fresh->id);
 
@@ -524,6 +527,7 @@ final class Dispatcher
             return DispatchResult::refused(409, 'This ride can no longer be cancelled.', 'ride_closed', ['status' => $fresh->status->value], $fresh);
         }
 
+        $this->presence->rideReleased($fresh->rider_id !== null ? (int) $fresh->rider_id : null, (int) $fresh->id);
         $this->changed((int) $fresh->id, RideStatus::Cancelled);
         $this->notify((int) $fresh->passenger_id, 'Ride cancelled', 'Your ride was cancelled.', (int) $fresh->id);
         if ($fresh->rider_id !== null) {
@@ -557,6 +561,7 @@ final class Dispatcher
             ], $fresh);
         }
 
+        $this->presence->rideReleased((int) $fresh->rider_id, (int) $fresh->id);
         $this->changed((int) $fresh->id, RideStatus::Completed);
         $this->notify((int) $fresh->passenger_id, 'Ride complete', 'Your ride has been marked complete.', (int) $fresh->id);
         $this->notify($this->riderUserId((int) $fresh->rider_id), 'Ride closed by support', 'Your ride was marked complete and its commission recorded.', (int) $fresh->id);
@@ -600,17 +605,8 @@ final class Dispatcher
             }
         }
 
-        $out['offline'] = DB::table('boda_rider_presence')
-            ->where('online', true)
-            ->where(fn ($q) => $q->whereNull('recorded_at')
-                ->orWhere('recorded_at', '<', $now->copy()->subSeconds((int) config('boda.offline_after_seconds', 120))))
-            ->update(['online' => false, 'updated_at' => $now]);
-
-        // A document expired or was unverified (or the rider was suspended): off the map.
-        $out['not_ready'] = DB::table('boda_rider_presence')
-            ->where('online', true)
-            ->whereIn('rider_id', fn ($q) => BodaRider::whereNotReadyToRide($q->select('boda_riders.id')->from('boda_riders')))
-            ->update(['online' => false, 'updated_at' => $now]);
+        // Silent riders, and riders no longer ready to ride (a document lapsed, or suspended): offline.
+        $out = array_merge($out, $this->presence->sweep($now));
 
         $abandoned = BodaRide::whereIn('status', [RideStatus::Accepted->value, RideStatus::Arrived->value])
             ->whereRaw('COALESCE(arrived_at, accepted_at) < ?', [$now->copy()->subMinutes((int) config('boda.abandon_minutes', 60))])
@@ -702,6 +698,9 @@ final class Dispatcher
             ], $fresh);
         }
 
+        if ($to === RideStatus::Completed) {
+            $this->presence->rideReleased((int) $rider->id, (int) $fresh->id);
+        }
         $this->changed((int) $fresh->id, $to);
         if ($to === RideStatus::Arrived) {
             $this->notify((int) $fresh->passenger_id, 'Your rider has arrived: '.$rider->plate, 'Your rider is waiting at the pickup point.', (int) $fresh->id);

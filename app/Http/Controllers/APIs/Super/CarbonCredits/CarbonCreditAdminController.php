@@ -12,6 +12,7 @@ use App\Models\CarbonCreditAccount;
 use App\Models\CarbonCreditRedemption;
 use App\Models\CarbonCreditReward;
 use App\Models\CarbonCreditTransaction;
+use App\Services\Cache\ScopedCache;
 use App\Services\CarbonCredits\CarbonCreditService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -30,6 +31,9 @@ class CarbonCreditAdminController extends Controller
 {
     use PaginatesResults;
 
+    /** overview(): 60 s, busted by saveReward and settleRedemption. */
+    public const OVERVIEW_BUCKET = 'super:carbon-credits';
+
     public function __construct(private CarbonCreditService $credits)
     {
         $this->middleware('auth:sanctum');
@@ -38,19 +42,16 @@ class CarbonCreditAdminController extends Controller
     /** Scheme-wide position: what is outstanding and what it would cost to honour. */
     public function overview()
     {
-        $issued = (int) CarbonCreditTransaction::where('credits', '>', 0)->sum('credits');
-        $spent = (int) abs((int) CarbonCreditTransaction::where('credits', '<', 0)->sum('credits'));
-
-        return response()->json(['carbon_credits' => [
-            'credits_issued' => $issued,
-            'credits_spent' => $spent,
+        return response()->json(['carbon_credits' => ScopedCache::remember(self::OVERVIEW_BUCKET, '', 60, fn (): array => [
+            'credits_issued' => (int) CarbonCreditTransaction::where('credits', '>', 0)->sum('credits'),
+            'credits_spent' => (int) abs((int) CarbonCreditTransaction::where('credits', '<', 0)->sum('credits')),
             // What the platform still owes its passengers.
             'credits_outstanding' => (int) CarbonCreditAccount::sum('credits'),
             'holders' => CarbonCreditAccount::where('credits', '>', 0)->count(),
             'travel_rewarded_ksh' => round(((int) CarbonCreditAccount::sum('lifetime_spend_cents')) / 100, 2),
             'redemptions_pending' => CarbonCreditRedemption::where('status', RedemptionStatus::Pending)->count(),
             'ksh_per_credit' => (int) config('carbon_credits.ksh_per_credit', 1000),
-        ]]);
+        ])]);
     }
 
     public function rewards(Request $request)
@@ -102,6 +103,7 @@ class CarbonCreditAdminController extends Controller
             'stock' => $request->filled('stock') ? (int) $request->stock : null,
             'is_active' => $request->has('is_active') ? (bool) $request->is_active : true,
         ])->save();
+        ScopedCache::bust(self::OVERVIEW_BUCKET);
 
         return response()->json(['success' => 'Reward saved.', 'reward' => $reward]);
     }
@@ -144,6 +146,7 @@ class CarbonCreditAdminController extends Controller
         if (! $result['ok']) {
             return response()->json(['error' => $result['error']], $result['status']);
         }
+        ScopedCache::bust(self::OVERVIEW_BUCKET);
 
         return response()->json([
             'success' => $request->action === 'fulfil' ? 'Marked delivered.' : 'Cancelled — credits returned.',
