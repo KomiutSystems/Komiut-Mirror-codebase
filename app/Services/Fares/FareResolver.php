@@ -53,6 +53,9 @@ use Illuminate\Support\Facades\Cache;
  */
 final class FareResolver
 {
+    /** @var array<string, array<string, mixed>> */
+    private array $memo = [];
+
     /**
      * @param  CarbonInterface|null  $at  The moment to price at. Defaults to now.
      *                                    Passing it explicitly is what makes peak
@@ -66,6 +69,18 @@ final class FareResolver
         ?CarbonInterface $at = null
     ): ?float {
         return $this->quote($saccoId, $routeId, $fromPlaceId, $toPlaceId, $at)['amount'];
+    }
+
+    /** resolve() for a specific bus: its crew's price wins. See quoteForBus(). */
+    public function resolveForBus(
+        ?int $vehicleId,
+        int $saccoId,
+        int $routeId,
+        ?int $fromPlaceId,
+        ?int $toPlaceId,
+        ?CarbonInterface $at = null
+    ): ?float {
+        return $this->quoteForBus($vehicleId, $saccoId, $routeId, $fromPlaceId, $toPlaceId, $at)['amount'];
     }
 
     /**
@@ -109,7 +124,7 @@ final class FareResolver
         $moment = $at ?? Carbon::now();
 
         if ($fromPlaceId !== null && $toPlaceId !== null) {
-            $pair = $fromPlaceId . ':' . $toPlaceId;
+            $pair = $fromPlaceId.':'.$toPlaceId;
 
             // Periods are pre-sorted highest priority first, so the first one
             // that both covers this moment AND prices this pair wins. A period
@@ -154,6 +169,97 @@ final class FareResolver
     }
 
     /**
+     * What THIS bus charges: the crew's price where they set one, else the
+     * SACCO's. Every booking path charges this, and every preview that knows
+     * the bus shows it, so the quote is the charge.
+     *
+     *   1. crew price for this exact leg
+     *   2. crew whole-route price, scaling the SACCO price of this leg by
+     *      crew whole-route / SACCO whole-route (rounded to 10/=); if the
+     *      SACCO has no price to scale, the crew whole-route price itself
+     *   3. the SACCO's quote (peak pair, pair, flat)
+     *
+     * `usual` is the SACCO's price, so a passenger can be shown both.
+     *
+     * @param  array<string, array{amount: float, set_at: ?string}>|null  $crew  preloaded BusFares for this bus and route
+     * @return array{amount: float|null, source: string|null, is_fallback: bool, period: array{id: int, name: string}|null, usual: float|null, set_at: string|null}
+     */
+    public function quoteForBus(
+        ?int $vehicleId,
+        int $saccoId,
+        int $routeId,
+        ?int $fromPlaceId,
+        ?int $toPlaceId,
+        ?CarbonInterface $at = null,
+        ?array $crew = null,
+    ): array {
+        if ($vehicleId === null) {
+            // No bus: exactly quote(), including its documented "no stops is
+            // the flat fare".
+            $base = $this->quote($saccoId, $routeId, $fromPlaceId, $toPlaceId, $at);
+
+            return $base + ['usual' => $base['amount'], 'set_at' => null];
+        }
+
+        // A bus with no stops named is the whole run: price the route's own
+        // ends, as both booking flows do, so the quote is what booking charges.
+        $bundle = $this->bundle($saccoId, $routeId);
+        $ends = $bundle['endpoints'];
+        $from = $fromPlaceId ?? $ends['from'];
+        $to = $toPlaceId ?? $ends['to'];
+
+        $base = $this->quote($saccoId, $routeId, $from, $to, $at);
+        $sacco = $base + ['usual' => $base['amount'], 'set_at' => null];
+
+        $crew ??= BusFares::forBus($vehicleId, $routeId);
+        if ($crew === []) {
+            return $sacco;
+        }
+
+        if ($from !== null && $to !== null && isset($crew[$from.':'.$to])) {
+            return [
+                'amount' => $crew[$from.':'.$to]['amount'], 'source' => 'crew', 'is_fallback' => false,
+                'period' => null, 'usual' => $base['amount'], 'set_at' => $crew[$from.':'.$to]['set_at'],
+            ];
+        }
+
+        $whole = ($ends['from'] !== null && $ends['to'] !== null) ? ($crew[$ends['from'].':'.$ends['to']] ?? null) : null;
+        if ($whole === null) {
+            return $sacco;
+        }
+
+        // A leg the SACCO priced keeps a SACCO-shaped price: scaled when there
+        // is a whole-route price to scale against, else as the SACCO set it. A
+        // free leg stays free, and a crew fare equal to the SACCO's moves nothing.
+        if ($base['amount'] !== null) {
+            $saccoWhole = $this->quote($saccoId, $routeId, $ends['from'], $ends['to'], $at)['amount'];
+            if ($base['amount'] <= 0 || $saccoWhole === null || $saccoWhole <= 0 || (float) $whole['amount'] === (float) $saccoWhole) {
+                return $sacco;
+            }
+
+            return [
+                'amount' => self::roundFare($base['amount'] * $whole['amount'] / $saccoWhole),
+                'source' => 'crew_scaled', 'is_fallback' => $base['is_fallback'],
+                'period' => null, 'usual' => $base['amount'], 'set_at' => $whole['set_at'],
+            ];
+        }
+
+        // The SACCO has no price for this leg at all: the crew's whole-route
+        // price stands in, flagged as the whole-route fare on a partial leg.
+        return [
+            'amount' => $whole['amount'], 'source' => 'crew',
+            'is_fallback' => $this->isPartialLeg($bundle, $from, $to),
+            'period' => null, 'usual' => null, 'set_at' => $whole['set_at'],
+        ];
+    }
+
+    /** A scaled fare in whole tens of shillings, never below 10/=. */
+    public static function roundFare(float $amount): float
+    {
+        return (float) max(10, (int) round($amount / 10) * 10);
+    }
+
+    /**
      * Is this a leg WITHIN the route rather than the whole run?
      *
      * Both booking paths substitute the route's own endpoints when the passenger
@@ -190,7 +296,7 @@ final class FareResolver
         foreach ($bundle['periods'] as $row) {
             // Rehydrated rather than stored as models: the bundle goes through
             // the cache serialiser, and covers() is the only behaviour needed.
-            $period = new FarePeriod();
+            $period = new FarePeriod;
             $period->forceFill($row);
 
             if ($period->covers($moment)) {
@@ -219,7 +325,7 @@ final class FareResolver
         }
 
         $bundle = $this->bundle($saccoId, $routeId);
-        $pair = $fromPlaceId . ':' . $toPlaceId;
+        $pair = $fromPlaceId.':'.$toPlaceId;
 
         foreach ($this->activePeriods($bundle, $at ?? Carbon::now()) as $periodId) {
             if (isset($bundle['periodPairs'][$periodId][$pair])) {
@@ -245,7 +351,9 @@ final class FareResolver
      */
     public function bundle(int $saccoId, int $routeId): array
     {
-        return $this->store()->remember(
+        // Memoised per instance: the driver fare sheet quotes every leg of a
+        // route, and each quote would otherwise refetch the bundle from Redis.
+        return $this->memo[$saccoId.':'.$routeId] ??= $this->store()->remember(
             $this->cacheKey($saccoId, $routeId),
             (int) config('booking.fare_cache_ttl', 3600),
             function () use ($saccoId, $routeId): array {
@@ -264,7 +372,7 @@ final class FareResolver
                 $periodPairs = [];
 
                 foreach ($fares as $fare) {
-                    $pair = $fare->from_place_id . ':' . $fare->to_place_id;
+                    $pair = $fare->from_place_id.':'.$fare->to_place_id;
 
                     if ($fare->fare_period_id === null) {
                         $pairs[$pair] = (float) $fare->amount;
@@ -342,6 +450,7 @@ final class FareResolver
     /** Drop the cached bundle after a SACCO edits a fare. */
     public function forget(int $saccoId, int $routeId): void
     {
+        unset($this->memo[$saccoId.':'.$routeId]);
         $this->store()->forget($this->cacheKey($saccoId, $routeId));
     }
 

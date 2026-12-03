@@ -17,6 +17,7 @@ use App\Models\SeatBooking;
 use App\Models\Vehicle;
 use App\Models\VehicleLocation;
 use App\Services\Booking\SegmentSeatAvailability;
+use App\Services\Fares\BusFares;
 use App\Services\Fares\FareResolver;
 use App\Services\Location\VehicleLocationService;
 use App\Services\School\SchoolBuses;
@@ -133,6 +134,7 @@ class BookARideQueuesAPIController extends Controller
         // Attach a REAL free-seat count per queue. Without it the app fell back
         // to raw vehicle capacity and could offer a full matatu as available.
         $this->attachAvailableSeats($queues, $seatAvailability, $request);
+        $this->attachFares($queues, $request);
 
         // Where each bus is right now, so the list can say "2 km away, heading
         // your way" instead of only naming a plate. One query for the page.
@@ -152,6 +154,50 @@ class BookARideQueuesAPIController extends Controller
         }
 
         return response()->json(array_merge(['queues' => $queues], $__meta));
+    }
+
+    /**
+     * Stamp each queue with `fare`: what THIS bus charges for the passenger's
+     * stops (the route's ends when none are given). Two buses on one route can
+     * differ now that crew set their own price, so the list says which costs
+     * what. Exactly what addBooking will charge per seat. One query for the
+     * page's crew prices; SACCO prices come from the cached bundle.
+     *
+     * @param  Collection<int, Queue>  $queues
+     */
+    private function attachFares($queues, Request $request): void
+    {
+        if ($queues->isEmpty()) {
+            return;
+        }
+
+        $fares = app(FareResolver::class);
+        $crew = BusFares::load($queues->pluck('vehicle_id')->all());
+        $from = intval($request->from_id) > 0 ? intval($request->from_id) : null;
+        $to = intval($request->to_id) > 0 ? intval($request->to_id) : null;
+
+        foreach ($queues as $queue) {
+            if ($queue->vehicle === null || $queue->route === null) {
+                $queue->setAttribute('fare', null);
+
+                continue;
+            }
+            $q = $fares->quoteForBus(
+                (int) $queue->vehicle_id,
+                (int) $queue->vehicle->sacco_id,
+                (int) $queue->route_id,
+                $from ?? (int) $queue->route->from_id,
+                $to ?? (int) $queue->route->to_id,
+                null,
+                $crew[(int) $queue->vehicle_id][(int) $queue->route_id] ?? [],
+            );
+            $queue->setAttribute('fare', $q['amount'] === null ? null : [
+                'amount' => $q['amount'],
+                'usual' => $q['usual'],
+                'set_by_crew' => in_array($q['source'], ['crew', 'crew_scaled'], true),
+                'is_fallback' => $q['is_fallback'],
+            ]);
+        }
     }
 
     /**
@@ -233,6 +279,7 @@ class BookARideQueuesAPIController extends Controller
      * @bodyParam phone string required Payer phone (10–12 digits). Example: 0712345678
      * @bodyParam fromId integer Pickup stop (place) id; defaults to the route origin. Example: 12
      * @bodyParam toId integer Dropoff stop (place) id; defaults to the route destination. Example: 18
+     * @bodyParam expected_fare number The per-seat fare the passenger was shown; a different current fare is refused with 409 `fare_changed` and the new `fare`. Example: 120
      * @bodyParam payment_method string The chosen rail: mpesa, ncba_till, coop_till, wallet or loyalty_points. Example: mpesa
      * @bodyParam booking_id integer Existing booking id to amend instead of creating. Example: 41
      *
@@ -254,6 +301,10 @@ class BookARideQueuesAPIController extends Controller
             'phone' => 'required|digits_between:10,12',
             'fromId' => 'integer|min:0|nullable',
             'toId' => 'integer|min:0|nullable',
+            // The per-seat fare the passenger was shown. Send it: a crew can
+            // change their bus's price at any moment, and a mismatch is refused
+            // with the new fare rather than charged.
+            'expected_fare' => 'nullable|numeric|min:0',
             'payment_method' => ['nullable', Rule::in(array_column(PaymentMethod::cases(), 'value'))],
         ]);
         if ($validator->fails()) {
@@ -315,7 +366,7 @@ class BookARideQueuesAPIController extends Controller
         }
 
         try {
-            $result = DB::transaction(function () use ($request, $fares, $phone, $seats, $all_seats, $passengerCount) {
+            $result = DB::transaction(function () use ($request, $fares, $phone, $all_seats, $passengerCount) {
                 // Serialize all bookings on this queue so the seat check can't race.
                 $queue = Queue::with('vehicle.sacco', 'route.from', 'route.to', 'queue_status')
                     ->where(fn ($q) => SchoolBuses::excludeFrom($q, 'queues.vehicle_id'))
@@ -334,7 +385,9 @@ class BookARideQueuesAPIController extends Controller
                 $to = intval($request->toId) > 0 ? intval($request->toId) : $queue->route->to_id;
 
                 // Server-authoritative fare — the passenger cannot set the price.
-                $farePerSeat = $fares->resolve(
+                // This bus's price: its crew's where they set one.
+                $farePerSeat = $fares->resolveForBus(
+                    (int) $queue->vehicle_id,
                     (int) $queue->vehicle->sacco_id,
                     (int) $queue->route_id,
                     (int) $from,
@@ -342,6 +395,13 @@ class BookARideQueuesAPIController extends Controller
                 );
                 if ($farePerSeat === null) {
                     return ['status' => 422, 'body' => ['error' => 'No fare is set for this route yet. Please contact the SACCO.']];
+                }
+                if ($request->filled('expected_fare') && abs((float) $request->expected_fare - (float) $farePerSeat) >= 0.01) {
+                    return ['status' => 409, 'body' => [
+                        'error' => 'The fare on this bus has changed. Please confirm the new fare.',
+                        'reason' => 'fare_changed',
+                        'fare' => (float) $farePerSeat,
+                    ]];
                 }
 
                 // bookings.amount IS THE WHOLE FARE: per-seat fare x seats. It

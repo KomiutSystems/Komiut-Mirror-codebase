@@ -89,6 +89,8 @@ final class BroadcastReservationController extends Controller
             'seats' => 'required|integer|min:1|max:'.Booking::MAX_SEATS,
             'pickup_latitude' => 'required|numeric|between:-90,90',
             'pickup_longitude' => 'required|numeric|between:-180,180',
+            // The per-seat fare the passenger was shown; see addBooking.
+            'expected_fare' => 'nullable|numeric|min:0',
             'pickup_place_id' => 'integer|min:1|nullable',
             'dropoff_place_id' => 'integer|min:1|nullable',
             'name' => 'string|nullable',
@@ -309,7 +311,8 @@ final class BroadcastReservationController extends Controller
 
         // Server-authoritative fare, exactly as the terminus flow resolves it —
         // the passenger never sets the price.
-        $amount = $fares->resolve(
+        $amount = $fares->resolveForBus(
+            (int) $queue->vehicle_id,
             (int) $queue->vehicle->sacco_id,
             (int) $queue->route_id,
             $fromId,
@@ -319,6 +322,13 @@ final class BroadcastReservationController extends Controller
             return ['status' => 422, 'body' => [
                 'error' => 'No fare is set for this route yet. Please contact the SACCO.',
                 'reason' => 'no_fare',
+            ]];
+        }
+        if ($request->filled('expected_fare') && abs((float) $request->expected_fare - (float) $amount) >= 0.01) {
+            return ['status' => 409, 'body' => [
+                'error' => 'The fare on this bus has changed. Please confirm the new fare.',
+                'reason' => 'fare_changed',
+                'fare' => (float) $amount,
             ]];
         }
 
