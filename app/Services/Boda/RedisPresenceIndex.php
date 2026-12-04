@@ -10,6 +10,7 @@ use App\Enums\Boda\RideStatus;
 use App\Models\Boda\BodaRider;
 use App\Models\Boda\BodaRiderPresence;
 use App\Services\Geo\GeoDistance;
+use App\Support\RedisRaw;
 use Carbon\CarbonInterface;
 use Illuminate\Redis\Connections\Connection;
 use Illuminate\Support\Carbon;
@@ -65,7 +66,7 @@ final class RedisPresenceIndex implements PresenceIndex
         return redis.call('HMGET', KEYS[1], 'online', 'ride_id')
         LUA;
 
-    public function __construct(private readonly DatabasePresenceIndex $db) {}
+    public function __construct(private readonly DatabasePresenceIndex $db, private readonly RedisRaw $raw) {}
 
     public function goOnline(BodaRider $rider, float $lat, float $lng, CarbonInterface $at): PingResult
     {
@@ -593,35 +594,9 @@ final class RedisPresenceIndex implements PresenceIndex
         }
     }
 
-    /** A raw command: same keys and replies on phpredis and predis. Nil is null. */
     private function raw(string|int|float ...$args): mixed
     {
-        $args = array_map(fn ($a): string => (string) $a, $args);
-        $client = $this->redis()->client();
-
-        if ($client instanceof \Redis) {
-            $client->clearLastError();
-            $out = $client->rawCommand(...$args);
-            if ($out === false && ($err = $client->getLastError()) !== null) {
-                throw new PresenceRedisError($err);
-            }
-        } else {
-            $out = $client->executeRaw($args, $error);
-            if ($error) {
-                throw new PresenceRedisError((string) $out);
-            }
-        }
-
-        return self::nil($out);
-    }
-
-    private static function nil(mixed $v): mixed
-    {
-        if ($v === false) {
-            return null;
-        }
-
-        return is_array($v) ? array_map(self::nil(...), $v) : $v;
+        return $this->raw->command((string) config('boda.presence_redis_connection', 'boda'), ...$args);
     }
 
     private function redis(): Connection

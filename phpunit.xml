@@ -28,6 +28,8 @@
         <env name="BCRYPT_ROUNDS" value="4"/>
         <env name="CACHE_DRIVER" value="array"/>
         <env name="BODA_PRESENCE_DRIVER" value="database"/>
+        <env name="ROUTING_STATE" value="array"/>
+        <env name="TRACING_ENABLED" value="false"/>
         <!-- Run the suite against PostgreSQL, because staging and production are
              PostgreSQL and sqlite cannot reproduce how it behaves.
 
