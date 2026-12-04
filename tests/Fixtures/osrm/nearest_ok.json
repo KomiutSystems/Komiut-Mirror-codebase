@@ -1,0 +1,17 @@
+{
+  "code": "Ok",
+  "waypoints": [
+    {
+      "distance": 2,
+      "name": "",
+      "location": [
+        36.825,
+        -1.2864
+      ],
+      "nodes": [
+        123,
+        124
+      ]
+    }
+  ]
+}

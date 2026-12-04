@@ -1,0 +1,47 @@
+{
+  "code": "Ok",
+  "sources": [
+    {
+      "distance": 3,
+      "name": "",
+      "location": [
+        36.82,
+        -1.28
+      ]
+    },
+    {
+      "distance": 5,
+      "name": "",
+      "location": [
+        36.81,
+        -1.27
+      ]
+    }
+  ],
+  "destinations": [
+    {
+      "distance": 2,
+      "name": "",
+      "location": [
+        36.825,
+        -1.2864
+      ]
+    }
+  ],
+  "distances": [
+    [
+      1300
+    ],
+    [
+      2700
+    ]
+  ],
+  "durations": [
+    [
+      177
+    ],
+    [
+      368
+    ]
+  ]
+}

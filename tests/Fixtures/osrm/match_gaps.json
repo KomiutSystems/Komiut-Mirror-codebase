@@ -1,0 +1,58 @@
+{
+  "code": "Ok",
+  "matchings": [
+    {
+      "distance": 1000,
+      "duration": 200,
+      "confidence": 0.95
+    },
+    {
+      "distance": 1200,
+      "duration": 250,
+      "confidence": 0.91
+    }
+  ],
+  "tracepoints": [
+    {
+      "distance": 2,
+      "name": "",
+      "location": [
+        36.825,
+        -1.2864
+      ],
+      "matchings_index": 0,
+      "waypoint_index": 0
+    },
+    {
+      "distance": 2,
+      "name": "",
+      "location": [
+        36.82,
+        -1.28
+      ],
+      "matchings_index": 0,
+      "waypoint_index": 1
+    },
+    null,
+    {
+      "distance": 2,
+      "name": "",
+      "location": [
+        36.815,
+        -1.275
+      ],
+      "matchings_index": 1,
+      "waypoint_index": 0
+    },
+    {
+      "distance": 2,
+      "name": "",
+      "location": [
+        36.8108,
+        -1.2676
+      ],
+      "matchings_index": 1,
+      "waypoint_index": 1
+    }
+  ]
+}

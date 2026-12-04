@@ -1,0 +1,29 @@
+{
+  "code": "Ok",
+  "routes": [
+    {
+      "distance": 4567.89,
+      "duration": 9876,
+      "geometry": "~fzFgkw_Fkf@z^cmAzw@",
+      "legs": []
+    }
+  ],
+  "waypoints": [
+    {
+      "distance": 3.1,
+      "name": "",
+      "location": [
+        36.825,
+        -1.2864
+      ]
+    },
+    {
+      "distance": 4.2,
+      "name": "",
+      "location": [
+        36.8108,
+        -1.2676
+      ]
+    }
+  ]
+}
