@@ -10,6 +10,7 @@ use App\Events\Boda\BodaRiderMoved;
 use App\Models\Boda\BodaRideOffer;
 use App\Models\Boda\BodaRider;
 use App\Models\Boda\BodaRiderPresence;
+use App\Services\Tracing\TraceSink;
 use Carbon\CarbonInterface;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Cache;
@@ -59,10 +60,20 @@ final class Presence
      * is written and, on a ride, broadcast. On Redis this touches Postgres at
      * most once a persist interval.
      */
-    public function report(BodaRider $rider, float $lat, float $lng, ?CarbonInterface $fixedAt = null): PingResult
+    public function report(BodaRider $rider, float $lat, float $lng, ?CarbonInterface $fixedAt = null, ?float $accuracy = null, ?float $speed = null): PingResult
     {
         $r = $this->run('ping', fn (PresenceIndex $i): PingResult => $i->ping($rider, $lat, $lng, $this->capped($fixedAt), $fixedAt));
         if ($r->accepted) {
+            app(TraceSink::class)->push('boda', [
+                'i' => (int) $rider->id,
+                't' => $r->presence->recorded_at->getTimestampMs(),
+                'la' => $r->presence->latitude,
+                'lo' => $r->presence->longitude,
+                's' => $speed,
+                'h' => $r->presence->heading,
+                'a' => $accuracy,
+                'd' => $r->rideId,
+            ]);
             $this->broadcast($r->rideId, $r->presence);
         }
 

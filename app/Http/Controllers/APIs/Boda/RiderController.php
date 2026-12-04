@@ -167,6 +167,8 @@ class RiderController extends Controller
      * @bodyParam latitude number required Example: -1.2864
      * @bodyParam longitude number required Example: 36.825
      * @bodyParam fixed_at string When the GPS fix was taken (ISO 8601). Defaults to now. Example: 2026-12-03T10:00:00+03:00
+     * @bodyParam accuracy number GPS accuracy in metres (0-5000). Example: 8
+     * @bodyParam speed number GPS speed in km/h (0-200). Example: 22
      *
      * @response 202 {"accepted": true, "ride_id": 812, "recorded_at": "2026-12-03T07:00:00+00:00"}
      */
@@ -178,7 +180,11 @@ class RiderController extends Controller
             return response()->json(['error' => 'You are not registered as a rider.', 'reason' => 'not_a_rider'], 403);
         }
 
-        $v = Validator::make($request->all(), $this->positionRules() + ['fixed_at' => 'nullable|date']);
+        $v = Validator::make($request->all(), $this->positionRules() + [
+            'fixed_at' => 'nullable|date',
+            'accuracy' => 'nullable|numeric|between:0,5000',
+            'speed' => 'nullable|numeric|between:0,200',
+        ]);
         if ($v->fails()) {
             return response()->json(['errors' => $v->messages()], 400);
         }
@@ -186,7 +192,14 @@ class RiderController extends Controller
         // In the app's zone: the column has no offset, so a +03:00 fix must be converted before it is written.
         $fixedAt = $request->filled('fixed_at') ? Carbon::parse((string) $request->input('fixed_at'))->setTimezone((string) config('app.timezone')) : null;
         // A late, older fix (a phone flushing its queue) is refused inside: it must not move the rider backwards.
-        $r = $this->presence->report($rider, (float) $request->input('latitude'), (float) $request->input('longitude'), $fixedAt);
+        $r = $this->presence->report(
+            $rider,
+            (float) $request->input('latitude'),
+            (float) $request->input('longitude'),
+            $fixedAt,
+            $request->filled('accuracy') ? (float) $request->input('accuracy') : null,
+            $request->filled('speed') ? (float) $request->input('speed') : null,
+        );
 
         return response()->json(['accepted' => $r->accepted, 'ride_id' => $r->rideId, 'recorded_at' => $r->presence->recorded_at?->toIso8601String()], 202);
     }
