@@ -11,7 +11,6 @@ use App\Models\Boda\BodaApplication;
 use App\Services\Boda\Onboarding\ApplicationFlags;
 use App\Services\Boda\Onboarding\Applications;
 use App\Services\Boda\Onboarding\ApplicationView;
-use App\Services\Boda\Onboarding\OnboardingResult;
 use App\Services\Boda\Onboarding\PhotoRejected;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -94,6 +93,7 @@ class ApplicationController extends Controller
      *
      * @response 422 {"error": "Send a JPEG or PNG photo.", "reason": "photo_type"}
      * @response 429 {"error": "Too many requests. Try again shortly.", "reason": "too_many_requests"}
+     * @response 429 {"error": "Another photo is still uploading. Try again shortly.", "reason": "upload_busy"}
      */
     public function photo(Request $request, string $kind): JsonResponse
     {
@@ -109,11 +109,6 @@ class ApplicationController extends Controller
         if (! $this->applications->photoEditable($application, $kind)) {
             return $this->notEditable();
         }
-        $wait = $this->applications->takeUploadSlot($application);
-        if ($wait !== null) {
-            return OnboardingResult::tooMany($wait)->toResponse();
-        }
-
         try {
             $this->applications->attachPhoto($application, $kind, $file);
         } catch (PhotoRejected $e) {
@@ -166,7 +161,8 @@ class ApplicationController extends Controller
     /**
      * Apply again
      *
-     * Rejected only: back to draft with every item to send again.
+     * Rejected: back to draft with every item to send again. A repeated reopen
+     * of that draft returns its current contents without resetting them.
      *
      * @response 409 {"error": "Your application can't be changed now.", "reason": "not_editable"}
      */
@@ -176,6 +172,9 @@ class ApplicationController extends Controller
 
         $refused = DB::transaction(function () use ($id): ?JsonResponse {
             $application = BodaApplication::whereKey($id)->lockForUpdate()->firstOrFail();
+            if ($application->status === ApplicationStatus::Draft && (int) $application->reapply_count > 0) {
+                return null;
+            }
             if ($application->status !== ApplicationStatus::Rejected) {
                 return $this->notEditable();
             }

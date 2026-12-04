@@ -189,7 +189,7 @@ final class ApplicantApiTest extends QueueTestCase
             ->assertJsonPath('application.status', 'draft')
             ->assertJsonPath('application.phone', self::PHONE)
             ->assertJsonPath('application.ready_to_ride', false);
-        $this->assertSame(['token', 'token_expires_at', 'application', 'session'], array_keys($verified->json()));
+        $this->assertSame(['token', 'token_expires_at', 'application', 'session', 'session_reason'], array_keys($verified->json()));
         $token = (string) $verified->json('token');
         $this->assertMatchesRegularExpression('/^bap_[A-Za-z0-9]{48}$/', $token);
         $this->assertSame(now()->addDays(7)->toIso8601String(), $verified->json('token_expires_at'));
@@ -480,7 +480,7 @@ final class ApplicantApiTest extends QueueTestCase
         $lock = Cache::lock('boda-upload-inflight:'.$application->id, 120);
         $this->assertTrue($lock->get());
 
-        $this->upload($token, 'face')->assertStatus(429)->assertJsonPath('reason', 'too_many_requests');
+        $this->upload($token, 'face')->assertStatus(429)->assertJsonPath('reason', 'upload_busy');
         // Another application is not held up.
         $this->upload($this->tokenFor($this->application('0711000555')), 'face')->assertOk();
 
@@ -817,7 +817,8 @@ final class ApplicantApiTest extends QueueTestCase
         $this->as($token)->postJson(self::BASE.'/application/submit')
             ->assertStatus(422)->assertJsonPath('missing', ['plate', 'face', 'bike', 'id_front']);
 
-        foreach ([ApplicationStatus::Draft, ApplicationStatus::NeedsFix, ApplicationStatus::Approved] as $status) {
+        $this->as($token)->postJson(self::BASE.'/application/reopen')->assertOk();
+        foreach ([ApplicationStatus::NeedsFix, ApplicationStatus::Approved] as $status) {
             $this->setStatus($application, $status);
             $this->as($token)->postJson(self::BASE.'/application/reopen')->assertStatus(409);
         }

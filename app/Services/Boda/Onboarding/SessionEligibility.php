@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Services\Boda\Onboarding;
 
+use App\Enums\Boda\ApplicationStatus;
 use App\Enums\UserType;
+use App\Models\Boda\BodaApplication;
 use App\Models\User;
 use App\Support\Msisdn;
 use App\Support\StaffCapability;
@@ -17,6 +19,38 @@ use Illuminate\Support\Facades\DB;
  */
 class SessionEligibility
 {
+    /** Call only after OTP verification; this result reveals account eligibility. */
+    public function forApplication(BodaApplication $application): SessionEligibilityResult
+    {
+        if ($application->status === ApplicationStatus::Approved && $application->user_id !== null) {
+            $user = User::withTrashed()->find($application->user_id);
+            if ($user !== null) {
+                if (Msisdn::normalise($user->phone) !== $application->phone) {
+                    return new SessionEligibilityResult(sessionReason: 'phone_changed');
+                }
+
+                $reason = $this->ineligibleReason($user);
+                if ($reason !== null) {
+                    return new SessionEligibilityResult(sessionReason: $reason === 'inactive' ? 'account_inactive' : 'phone_not_eligible');
+                }
+
+                // Keep the approved link authoritative; never select a different account by phone.
+                return new SessionEligibilityResult(user: $user);
+            }
+        }
+
+        $owner = $this->lookup((string) $application->phone);
+        $conflict = $owner->eligible && $owner->user !== null
+            && ! $this->phoneProven($owner->user, (string) $application->phone);
+
+        return new SessionEligibilityResult(
+            sessionReason: $application->status === ApplicationStatus::Approved
+                ? ($conflict ? 'phone_on_other_account' : 'account_inactive')
+                : null,
+            reason: $conflict ? 'phone_on_other_account' : null,
+        );
+    }
+
     /** The account behind this phone (any stored shape) and whether it is eligible. */
     public function lookup(string $phone): PhoneOwner
     {

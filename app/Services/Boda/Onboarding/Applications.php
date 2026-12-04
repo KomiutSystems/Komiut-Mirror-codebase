@@ -110,10 +110,10 @@ class Applications
     }
 
     /**
-     * Upload limit (uploads_per_application_hour). Counts this attempt.
+     * Upload limit (uploads_per_application_hour). Caller holds the upload guard.
      * Returns null when allowed, else seconds until the next slot.
      */
-    public function takeUploadSlot(BodaApplication $application): ?int
+    private function takeUploadSlot(BodaApplication $application): ?int
     {
         $key = 'boda-upload:'.$application->id;
         if (RateLimiter::tooManyAttempts($key, (int) config('boda.onboarding.uploads_per_application_hour', 40))) {
@@ -177,7 +177,7 @@ class Applications
      * Run the photo pipeline and make it the item's file; the old file is deleted
      * at once. State: missing -> in_review, fix -> updated. One upload at a time
      * per application (else busy); editability is re-checked under the row lock
-     * (else not_editable). The upload limit is the caller's.
+     * (else not_editable). Only the guard holder consumes an upload attempt.
      *
      * @throws PhotoRejected
      */
@@ -189,9 +189,14 @@ class Applications
 
         $inflight = Cache::lock('boda-upload-inflight:'.$application->id, 120);
         if (! $inflight->get()) {
-            throw new PhotoRejected('busy');
+            throw new PhotoRejected('upload_busy');
         }
         try {
+            $wait = $this->takeUploadSlot($application);
+            if ($wait !== null) {
+                throw new PhotoRejected('too_many_requests', $wait);
+            }
+
             return $this->attachPhotoNow($application, $kind, $file);
         } finally {
             $inflight->release();
@@ -201,16 +206,21 @@ class Applications
     /** @throws PhotoRejected */
     private function attachPhotoNow(BodaApplication $application, string $kind, ?UploadedFile $file): BodaApplicationItem
     {
+        $reapplyCount = (int) $application->reapply_count;
         $this->ensureItems($application);
 
         $path = $this->photos->put($application, $file);
         $old = null;
 
         try {
-            $item = DB::transaction(function () use ($application, $kind, $path, &$old): BodaApplicationItem {
+            $item = DB::transaction(function () use ($application, $kind, $path, $reapplyCount, &$old): BodaApplicationItem {
                 // Application, then item: the order staff writes lock in. A verify or a
                 // decision that ran while the photo was processed wins.
                 $locked = BodaApplication::whereKey($application->id)->lockForUpdate()->firstOrFail();
+                // A reopen may have deleted this upload's file while it was processed.
+                if ((int) $locked->reapply_count !== $reapplyCount) {
+                    throw new PhotoRejected('not_editable');
+                }
                 $this->lapseExpiredDocuments($locked);
                 if (! $this->photoEditable($locked->load('items'), $kind)) {
                     throw new PhotoRejected('not_editable');
