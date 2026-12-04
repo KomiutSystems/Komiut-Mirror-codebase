@@ -1,0 +1,23 @@
+[
+  "offer",
+  "offer.currency",
+  "offer.distance_km",
+  "offer.distance_to_pickup_km",
+  "offer.dropoff",
+  "offer.dropoff.address",
+  "offer.dropoff.lat",
+  "offer.dropoff.lng",
+  "offer.duration_minutes",
+  "offer.expires_at",
+  "offer.fare",
+  "offer.id",
+  "offer.offered_at",
+  "offer.payment_method",
+  "offer.pickup",
+  "offer.pickup.address",
+  "offer.pickup.lat",
+  "offer.pickup.lng",
+  "offer.ride_id",
+  "offer.seconds_left",
+  "offer.status"
+]
