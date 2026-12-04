@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature\Routing;
 
 use App\Services\Routing\Point;
+use App\Services\Routing\Polyline;
 use App\Services\Routing\Router;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -100,6 +101,61 @@ final class RouterBenchTest extends TestCase
         }
         Http::assertSentCount(50);
         $this->report('table 15x1 (array state, '.$delayMs.' ms fake delay)', $durations);
+    }
+
+    #[Test]
+    public function report_two_thousand_point_geometry_on_cache_misses_and_hits(): void
+    {
+        $points = $this->roadLikeGeometry(2000);
+        $body = $this->osrmFixture('route_ok');
+        $body['routes'][0]['geometry'] = Polyline::encode($points);
+        Http::fake(['osrm.test/*' => Http::response($body)]);
+        $router = app(Router::class);
+        $to = $points[array_key_last($points)];
+        $misses = $hits = [];
+
+        for ($i = 0; $i < 100; $i++) {
+            $from = new Point($points[0]->lat + intdiv($i, 10) * 0.0002, $points[0]->lng + ($i % 10) * 0.0002);
+            $start = hrtime(true);
+            $miss = $router->route($from, $to, true);
+            $misses[] = (hrtime(true) - $start) / 1000000;
+            $start = hrtime(true);
+            $hit = $router->route($from, $to, true);
+            $hits[] = (hrtime(true) - $start) / 1000000;
+
+            $this->assertSame('road', $miss->source);
+            $this->assertSame('road', $hit->source);
+            $this->assertNotNull($miss->polyline);
+            $this->assertSame($miss->polyline, $hit->polyline);
+        }
+
+        $this->assertGreaterThan(2, count(Polyline::decode($miss->polyline)));
+        $this->assertLessThan(count($points), count(Polyline::decode($miss->polyline)));
+        Http::assertSentCount(100);
+        $this->report('route 2000-point geometry (array state, cache misses)', $misses);
+        $this->report('route 2000-point geometry (array state, cache hits)', $hits);
+    }
+
+    /** @return list<Point> */
+    private function roadLikeGeometry(int $count): array
+    {
+        $corners = [
+            [-1.2864, 36.8250], [-1.2834, 36.8246], [-1.2807, 36.8242],
+            [-1.2800, 36.8213], [-1.2787, 36.8190], [-1.2757, 36.8171],
+            [-1.2731, 36.8154], [-1.2702, 36.8134], [-1.2676, 36.8108],
+        ];
+        $points = [];
+        for ($i = 0; $i < $count; $i++) {
+            $progress = $i / ($count - 1) * (count($corners) - 1);
+            $segment = min((int) $progress, count($corners) - 2);
+            $fraction = $progress - $segment;
+            [$lat, $lng] = $corners[$segment];
+            [$nextLat, $nextLng] = $corners[$segment + 1];
+            $curve = sin($fraction * M_PI) * 0.0001;
+            $points[] = new Point($lat + ($nextLat - $lat) * $fraction + $curve, $lng + ($nextLng - $lng) * $fraction);
+        }
+
+        return $points;
     }
 
     /** @param  list<float>  $milliseconds */

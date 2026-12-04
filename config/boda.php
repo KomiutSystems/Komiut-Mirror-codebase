@@ -27,13 +27,13 @@ return [
     'search_minutes' => (int) env('BODA_SEARCH_MINUTES', 3),
 
     // Straight line x this ~= road distance (until OSRM).
-    'road_factor' => (float) env('BODA_ROAD_FACTOR', 1.35),
+    'road_factor' => max(1.0, (float) env('BODA_ROAD_FACTOR', 1.35)),
 
     // Nairobi boda average, km/h.
-    'avg_kmh' => (float) env('BODA_AVG_KMH', 22),
+    'avg_kmh' => max(1.0, (float) env('BODA_AVG_KMH', 22)),
 
     'fare_distance' => env('BODA_FARE_DISTANCE', 'straight'),
-    'fare_ratio_cap' => (float) env('BODA_FARE_RATIO_CAP', 2.0),
+    'fare_ratio_cap' => max(1.0, (float) env('BODA_FARE_RATIO_CAP', 2.0)),
 
     // boda:sweep marks a rider offline after this long without a ping.
     'offline_after_seconds' => (int) env('BODA_OFFLINE_AFTER_SECONDS', 120),
@@ -45,7 +45,7 @@ return [
     'stale_trip_hours' => (int) env('BODA_STALE_TRIP_HOURS', 12),
 
     // Riders considered per offer round.
-    'max_candidates' => (int) env('BODA_MAX_CANDIDATES', 5),
+    'max_candidates' => max(1, (int) env('BODA_MAX_CANDIDATES', 5)),
 
     'currency' => 'KES',
 
