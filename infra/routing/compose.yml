@@ -2,7 +2,7 @@ name: komiut-routing
 
 services:
   osrm:
-    image: ghcr.io/project-osrm/osrm-backend:26.11.0-debian@sha256:e1929ae2818226284d7ef007329098a30851c11528ab3712bc9c8d68da78278b
+    image: ${OSRM_IMAGE:?set in lock.env}
     command:
       - osrm-routed
       - --algorithm
@@ -23,7 +23,8 @@ services:
     mem_limit: 1536m
     stop_grace_period: 30s
     ports:
-      - '5000:5000'
+      # The security group is the boundary.
+      - '${OSRM_BIND:-0.0.0.0}:5000:5000'
     volumes:
       - type: bind
         source: ${OSRM_ROOT:-/srv/osrm}

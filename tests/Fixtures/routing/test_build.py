@@ -2,6 +2,7 @@
 """Exercise build orchestration offline; OSRM and smoke checks are tested separately."""
 
 import hashlib
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -183,6 +184,49 @@ class BuildPipelineTest(unittest.TestCase):
         activate = next(i for i, event in enumerate(events) if event[:2] == ["docker", "compose"] and "up" in event)
         self.assertLess(smoke, activate)
         self.assertEqual(2, len([p for p in self.root.glob("build-*") if not p.is_symlink()]))
+
+    def test_geofabrik_downloads_upgrade_http_redirects_without_allowing_http(self):
+        result = self.run_build()
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        cache = self.root / "downloads/geofabrik.hsts"
+        host, expiry = cache.read_text().strip().split(" ", 1)
+        self.assertEqual("download.geofabrik.de", host)
+        expires = datetime.strptime(expiry, '"%Y%m%d %H:%M:%S"').replace(tzinfo=timezone.utc)
+        self.assertGreater(expires, datetime.now(timezone.utc) + timedelta(hours=23))
+        self.assertLessEqual(expires, datetime.now(timezone.utc) + timedelta(days=1))
+        downloads = [event for event in self.events() if event[0] == "curl" and any(arg.startswith("https://download.geofabrik.de/") for arg in event)]
+        self.assertEqual(2, len(downloads))
+        for call in downloads:
+            self.assertEqual(str(cache), call[call.index("--hsts") + 1])
+            self.assertEqual("=https", call[call.index("--proto") + 1])
+            self.assertEqual("=https", call[call.index("--proto-redir") + 1])
+
+    def test_compose_reads_the_only_image_pin_and_every_invocation_loads_lock_env(self):
+        routing = REPO / "infra/routing"
+        image = next(line.removeprefix("OSRM_IMAGE=") for line in (routing / "lock.env").read_text().splitlines() if line.startswith("OSRM_IMAGE="))
+        digest = image.split("@", 1)[1]
+        self.assertRegex(digest, r"^sha256:[a-f0-9]{64}$")
+        for directory in (routing, REPO / "tests/Fixtures/routing"):
+            for path in directory.rglob("*"):
+                if path.is_file() and path != routing / "lock.env":
+                    self.assertNotIn(digest.encode(), path.read_bytes(), str(path))
+        self.assertRegex((routing / "compose.yml").read_text(), r"image:\s*\$\{OSRM_IMAGE:\?[^}]+\}")
+        calls = []
+        for path in routing.rglob("*.sh"):
+            for line in path.read_text().replace("\\\n", " ").splitlines():
+                if "docker compose" in line and not line.lstrip().startswith("#") and "compose version" not in line:
+                    calls.append(line)
+                    self.assertIn("--env-file", line, str(path))
+                    self.assertIn("lock.env", line, str(path))
+        self.assertTrue(calls)
+        if shutil.which("docker"):
+            environment = {key: value for key, value in os.environ.items() if key not in ("OSRM_IMAGE", "OSRM_ROOT", "OSRM_BIND")}
+            result = subprocess.run(
+                ["docker", "compose", "--env-file", str(routing / "lock.env"), "-f", str(routing / "compose.yml"), "config", "--format", "json"],
+                env=environment, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertEqual(image, json.loads(result.stdout)["services"]["osrm"]["image"])
 
     def test_restrictive_umask_still_creates_readable_graph_and_matches_runtime_hardening(self):
         result = self.run_build(umask=0o077)

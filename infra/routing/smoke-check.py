@@ -31,7 +31,7 @@ def haversine_km(start, end):
 
 def load_pairs(path):
     with Path(path).open(encoding="utf-8", newline="") as handle:
-        reader = csv.DictReader(handle)
+        reader = csv.DictReader(line for line in handle if line.strip() and not line.lstrip().startswith("#"))
         if reader.fieldnames != ["name", "from_lat", "from_lng", "to_lat", "to_lng", "expected_km"]:
             raise CheckFailed("CSV must have name,from_lat,from_lng,to_lat,to_lng,expected_km columns")
         pairs = []

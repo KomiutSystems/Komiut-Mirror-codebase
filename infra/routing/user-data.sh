@@ -101,4 +101,10 @@ if [[ $SCRIPT_DIR != "$OSRM_ROOT" ]]; then
 fi
 chmod 0755 "$OSRM_ROOT/build.sh" "$OSRM_ROOT/smoke.sh" "$OSRM_ROOT/user-data.sh"
 bash "$OSRM_ROOT/build.sh"
-docker compose --project-directory "$OSRM_ROOT" -f "$OSRM_ROOT/compose.yml" up -d
+docker compose --project-name komiut-routing --project-directory "$OSRM_ROOT" \
+    --env-file "$OSRM_ROOT/lock.env" -f "$OSRM_ROOT/compose.yml" up -d
+
+# After boot, from an app server with ROUTING_PRIVATE_IP set:
+# curl --fail "http://${ROUTING_PRIVATE_IP}:5000/nearest/v1/driving/36.825,-1.2864?number=1"
+# On the routing instance: bash /srv/osrm/smoke.sh http://127.0.0.1:5000
+# During the first build: free -m

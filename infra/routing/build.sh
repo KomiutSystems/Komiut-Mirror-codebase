@@ -98,9 +98,12 @@ if [[ -e "$OSRM_ROOT/current" || -L "$OSRM_ROOT/current" ]]; then
 fi
 
 mkdir -p -- "$OSRM_ROOT/downloads"
+# Geofabrik redirects through HTTP URLs; HSTS upgrades this host before redirect validation.
+hsts="$OSRM_ROOT/downloads/geofabrik.hsts"
+printf 'download.geofabrik.de "%s"\n' "$(date -u -d '+1 day' '+%Y%m%d %H:%M:%S')" >"$hsts"
 source_url=https://download.geofabrik.de/africa/kenya-latest.osm.pbf
 source_pbf="$OSRM_ROOT/downloads/kenya-latest.osm.pbf"
-curl --fail --retry 3 --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 \
+curl --fail --retry 3 --location --proto '=https' --proto-redir '=https' --hsts "$hsts" --connect-timeout 15 --max-time 120 \
     "$source_url.md5" -o "$source_pbf.md5"
 expected=$(python3 - "$source_pbf.md5" <<'PY'
 import pathlib, re, sys
@@ -116,7 +119,7 @@ if [[ -f "$source_pbf" ]]; then
     actual=${actual%% *}
 fi
 if [[ "$actual" != "$expected" ]]; then
-    curl --fail --retry 3 --location --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 3600 \
+    curl --fail --retry 3 --location --proto '=https' --proto-redir '=https' --hsts "$hsts" --connect-timeout 15 --max-time 3600 \
         "$source_url" -o "$source_pbf.part"
     if ! printf '%s  %s\n' "$expected" "$source_pbf.part" | md5sum --check --status; then
         printf 'Kenya extract checksum failed; the active build is unchanged.\n' >&2

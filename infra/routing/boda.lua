@@ -335,6 +335,7 @@ function setup()
     -- Similar road speeds favor near-shortest routes while allowing murram tracks.
     speeds = Sequence {
       highway = {
+        -- Future motorway retags must stay within the boda speed band.
         motorway        = 30,
         motorway_link   = 20,
         trunk           = 30,

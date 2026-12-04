@@ -90,21 +90,31 @@ def fixture_server(scenario="ok"):
 
 
 class SmokeTest(unittest.TestCase):
-    def run_smoke(self, scenario="ok", pairs=PAIRS):
-        with fixture_server(scenario) as base:
-            return subprocess.run([sys.executable, "-B", str(SCRIPT), base, str(pairs)], capture_output=True, text=True, timeout=30, check=False)
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="routing-smoke-fixtures-")
+        self.addCleanup(temporary.cleanup)
+        self.pairs = Path(temporary.name) / "pairs.csv"
+        with self.pairs.open("w", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["name", "from_lat", "from_lng", "to_lat", "to_lng", "expected_km"])
+            for name, start, end, _ in smoke.load_pairs(PAIRS):
+                writer.writerow([name, *start, *end, ""])
 
-    def test_all_twelve_checks_pass_and_baselines_are_initially_empty(self):
-        self.assertTrue(all(pair[3] is None for pair in smoke.load_pairs(PAIRS)))
+    def run_smoke(self, scenario="ok", pairs=None):
+        with fixture_server(scenario) as base:
+            return subprocess.run([sys.executable, "-B", str(SCRIPT), base, str(pairs or self.pairs)], capture_output=True, text=True, timeout=30, check=False)
+
+    def test_all_twelve_checks_pass_when_optional_baselines_are_empty(self):
+        self.assertTrue(all(pair[3] is None for pair in smoke.load_pairs(self.pairs)))
         result = self.run_smoke()
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertEqual(12, len(result.stdout.splitlines()))
         self.assertEqual(12, result.stdout.count("PASS "))
 
-    def test_expected_distance_is_checked_when_owner_fills_it(self):
+    def test_expected_distance_is_checked_when_a_measured_baseline_is_present(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "pairs.csv"
-            with PAIRS.open(newline="") as handle:
+            with self.pairs.open(newline="") as handle:
                 rows = list(csv.DictReader(handle))
             for row in rows:
                 start = (float(row["from_lat"]), float(row["from_lng"]))
@@ -124,6 +134,18 @@ class SmokeTest(unittest.TestCase):
             result = self.run_smoke(pairs=path)
             self.assertNotEqual(0, result.returncode)
             self.assertIn("outside expected", result.stdout)
+
+    def test_build_and_extract_date_comments_do_not_change_the_pairs(self):
+        path = self.pairs.with_name("commented-pairs.csv")
+        lines = self.pairs.read_text().splitlines()
+        path.write_text(
+            "# build_date=2026-12-04\n# osm_extract_date=2026-12-03\n\n"
+            + "\n".join([*lines[:4], "  # retained build provenance", *lines[4:]]) + "\n"
+        )
+        self.assertEqual(smoke.load_pairs(self.pairs), smoke.load_pairs(path))
+        result = self.run_smoke(pairs=path)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(12, result.stdout.count("PASS "))
 
     def test_bad_route_responses_fail(self):
         for scenario in ("no_route", "short_route", "long_route", "nan_route", "malformed", "http_error"):

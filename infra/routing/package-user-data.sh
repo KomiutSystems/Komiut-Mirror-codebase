@@ -13,8 +13,8 @@ import sys
 
 source, destination = map(Path, sys.argv[1:])
 names = (
-    "build.sh", "boda.lua", "compose.yml", "lock.env", "smoke.sh",
-    "smoke-check.py", "od-pairs.csv", "user-data.sh",
+    "boda.lua", "od-pairs.csv", "smoke-check.py", "lock.env",
+    "build.sh", "smoke.sh", "user-data.sh", "compose.yml",
 )
 bundle = {}
 for name in names:
@@ -22,6 +22,19 @@ for name in names:
     if path.is_symlink() or not path.is_file():
         raise SystemExit("Missing regular routing bundle file: " + name)
     bundle[name] = path.read_bytes()
+
+def literal(content):
+    # Raw multiline literals compress better than escaped newlines in repr().
+    if content.isascii() and b"\r" not in content and b"\0" not in content and content.endswith(b"\n"):
+        text = content.decode("ascii")
+        for delimiter in ('"""', "'''"):
+            if delimiter not in text:
+                return "rb" + delimiter + text + delimiter
+    return repr(content)
+
+bundle_literal = "{\n" + ",\n".join(
+    repr(name) + ": " + literal(content) for name, content in bundle.items()
+) + "\n}"
 
 runtime = '''#!/bin/bash
 set -euo pipefail
@@ -33,7 +46,7 @@ import tempfile
 
 if os.geteuid() != 0:
     raise SystemExit("Routing first-boot user data must run as root")
-bundle = ''' + repr(bundle) + '''
+bundle = ''' + bundle_literal + '''
 with tempfile.TemporaryDirectory(prefix="komiut-routing-userdata.", dir="/var/tmp") as directory:
     root = Path(directory)
     for name, content in bundle.items():
