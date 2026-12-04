@@ -81,15 +81,22 @@ class ProfileTest(unittest.TestCase):
 
     def test_requested_class_speeds(self):
         speeds = {
+            "motorway_link": 20,
             "trunk": 30,
+            "trunk_link": 30,
             "primary": 28,
+            "primary_link": 28,
             "secondary": 26,
+            "secondary_link": 25,
             "tertiary": 24,
+            "tertiary_link": 20,
             "unclassified": 22,
             "residential": 20,
             "living_street": 10,
             "service": 15,
             "track": 12,
+            "winter_road": 20,
+            "ice_road": 15,
         }
         for highway, speed in speeds.items():
             with self.subTest(highway=highway):
@@ -141,7 +148,7 @@ class ProfileTest(unittest.TestCase):
         self.assert_speed("motorcycle_oneway_exception", 20, reverse=True)
 
     def test_motorways_are_not_blanket_banned(self):
-        self.successful_route("ordinary_motorway")
+        self.assert_speed("ordinary_motorway", 30)
 
 
 if __name__ == "__main__":

@@ -335,12 +335,12 @@ function setup()
     -- Similar road speeds favor near-shortest routes while allowing murram tracks.
     speeds = Sequence {
       highway = {
-        motorway        = 90,
-        motorway_link   = 45,
+        motorway        = 30,
+        motorway_link   = 20,
         trunk           = 30,
-        trunk_link      = 40,
+        trunk_link      = 30,
         primary         = 28,
-        primary_link    = 30,
+        primary_link    = 28,
         secondary       = 26,
         secondary_link  = 25,
         tertiary        = 24,

@@ -56,6 +56,20 @@
   <node id="54" version="1" lat="-1.230000" lon="36.702000" />
   <node id="55" version="1" lat="-1.235000" lon="36.700000" />
   <node id="56" version="1" lat="-1.235000" lon="36.702000" />
+  <node id="57" version="1" lat="-1.240000" lon="36.700000" />
+  <node id="58" version="1" lat="-1.240000" lon="36.702000" />
+  <node id="59" version="1" lat="-1.245000" lon="36.700000" />
+  <node id="60" version="1" lat="-1.245000" lon="36.702000" />
+  <node id="61" version="1" lat="-1.250000" lon="36.700000" />
+  <node id="62" version="1" lat="-1.250000" lon="36.702000" />
+  <node id="63" version="1" lat="-1.255000" lon="36.700000" />
+  <node id="64" version="1" lat="-1.255000" lon="36.702000" />
+  <node id="65" version="1" lat="-1.260000" lon="36.700000" />
+  <node id="66" version="1" lat="-1.260000" lon="36.702000" />
+  <node id="67" version="1" lat="-1.265000" lon="36.700000" />
+  <node id="68" version="1" lat="-1.265000" lon="36.702000" />
+  <node id="69" version="1" lat="-1.270000" lon="36.700000" />
+  <node id="70" version="1" lat="-1.270000" lon="36.702000" />
   <way id="1" version="1">
     <nd ref="1" /><nd ref="2" />
     <tag k="highway" v="trunk" />
@@ -207,6 +221,41 @@
     <tag k="highway" v="motorway" />
     <tag k="name" v="ordinary_motorway" />
     <tag k="oneway" v="yes" />
+  </way>
+  <way id="27" version="1">
+    <nd ref="57" /><nd ref="58" />
+    <tag k="highway" v="motorway_link" />
+    <tag k="name" v="motorway_link" />
+  </way>
+  <way id="28" version="1">
+    <nd ref="59" /><nd ref="60" />
+    <tag k="highway" v="trunk_link" />
+    <tag k="name" v="trunk_link" />
+  </way>
+  <way id="29" version="1">
+    <nd ref="61" /><nd ref="62" />
+    <tag k="highway" v="primary_link" />
+    <tag k="name" v="primary_link" />
+  </way>
+  <way id="30" version="1">
+    <nd ref="63" /><nd ref="64" />
+    <tag k="highway" v="secondary_link" />
+    <tag k="name" v="secondary_link" />
+  </way>
+  <way id="31" version="1">
+    <nd ref="65" /><nd ref="66" />
+    <tag k="highway" v="tertiary_link" />
+    <tag k="name" v="tertiary_link" />
+  </way>
+  <way id="32" version="1">
+    <nd ref="67" /><nd ref="68" />
+    <tag k="highway" v="winter_road" />
+    <tag k="name" v="winter_road" />
+  </way>
+  <way id="33" version="1">
+    <nd ref="69" /><nd ref="70" />
+    <tag k="highway" v="ice_road" />
+    <tag k="name" v="ice_road" />
   </way>
   <way id="1053585928" version="1">
     <nd ref="53" /><nd ref="54" />
