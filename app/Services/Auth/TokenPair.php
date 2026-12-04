@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace App\Services\Auth;
 
-use App\Enums\UserType;
 use App\Models\RefreshToken;
 use App\Models\User;
 use Illuminate\Support\Carbon;
@@ -14,7 +13,7 @@ use Illuminate\Support\Str;
  * Issues and rotates the access/refresh pair.
  *
  * Why this exists: the dashboard was logging people out every day. Sanctum
- * access tokens expire after `sanctum.expiration` minutes (24 hours here), the
+ * access tokens used to expire after 24 hours, the
  * old `refresh` endpoint was tymon/jwt-auth code (`auth()->refresh()`) for a
  * package this project has never installed, and the web only checked whether
  * its cookie still existed — so the dashboard stayed open while every request
@@ -54,59 +53,23 @@ final class TokenPair
     private const RETRY_GRACE_SECONDS = 120;
 
     /**
-     * Access lifetime for CREW and passengers: 7 days.
-     *
-     * A driver starts a shift at five in the morning at a stage, on a handset
-     * with poor signal, and signing in again there costs real time. Their token
-     * opens their own bus and nothing else — the trip they are running, its
-     * passengers, its takings — so a week is a proportionate trade for not
-     * being locked out at dawn.
-     *
-     * The refresh token already made an unbroken session possible without this,
-     * but only for a client that implements the exchange. This makes the plain
-     * case work too.
-     */
-    private const ACCESS_MINUTES_CREW = 10080;
-
-    /**
-     * Access lifetime for STAFF: whatever config says, 24h by default.
-     *
-     * Deliberately NOT a week. An admin token opens every screen in the SACCO —
-     * the takings, the tills that decide where fares land, the member list — so
-     * a stolen phone is a much larger prize than a driver's. Staff sign in on a
-     * dashboard, at a desk, on a keyboard, which is the cheapest re-login on the
-     * platform rather than the most expensive.
-     */
-    private static function accessMinutesFor(User $user): ?int
-    {
-        $staff = in_array($user->type, [UserType::Admin, UserType::Superadmin], true)
-            || $user->roles()->exists()
-            || $user->permissions()->exists();
-
-        return $staff ? null : self::ACCESS_MINUTES_CREW;
-    }
-
-    /**
      * A fresh access + refresh pair. The refresh plaintext is returned here and
      * nowhere else; only its hash is stored.
      *
-     * @return array{access_token: string, refresh_token: string, expires_at: string|null, refresh_expires_at: string}
+     * @return array{access_token: string, refresh_token: string, expires_at: string, refresh_expires_at: string}
      */
     public static function issue(User $user, string $name, ?RefreshToken $replacing = null): array
     {
-        // Null expiry hands the decision to config('sanctum.expiration'), which
-        // is what every existing call site already relied on — that stays true
-        // for staff. Crew and passengers get an explicit longer expiry instead;
-        // see accessMinutesFor() for why the two differ.
-        // NAMED accessExpiresAt, not $expiresAt: the refresh expiry below already
-        // owns that name, and reusing it silently overwrote the access expiry —
-        // so every caller was told its access token lasted 30 days when it did
-        // not. A shadowed variable, caught only because the test asserted an
-        // UPPER bound as well as a lower one.
-        $minutes = self::accessMinutesFor($user);
-        $accessExpiresAt = $minutes === null ? null : Carbon::now()->addMinutes($minutes);
+        $shortLifetime = AccessTokenLifetime::requiresShortLifetime($user);
+        $minutes = $shortLifetime ? AccessTokenLifetime::shortMinutes() : AccessTokenLifetime::MOBILE_MINUTES;
+        $accessExpiresAt = Carbon::now()->addMinutes($minutes);
 
-        $access = $user->createToken($name, ['*'], $accessExpiresAt)->plainTextToken;
+        $access = $user->createToken($name, ['*'], $accessExpiresAt);
+        if (! $shortLifetime) {
+            // Do not backfill old tokens: some already expired under the former
+            // 24-hour ceiling, even though their stored expiry said seven days.
+            $access->accessToken->forceFill(['expiry_policy' => AccessTokenLifetime::MOBILE_POLICY])->save();
+        }
 
         $plain = Str::random(64);
         $expiresAt = Carbon::now()->addMinutes(self::REFRESH_MINUTES);
@@ -125,9 +88,9 @@ final class TokenPair
         }
 
         return [
-            'access_token' => $access,
+            'access_token' => $access->plainTextToken,
             'refresh_token' => $plain,
-            'expires_at' => ($accessExpiresAt ?? self::accessExpiresAt())?->toIso8601String(),
+            'expires_at' => $accessExpiresAt->toIso8601String(),
             'refresh_expires_at' => $expiresAt->toIso8601String(),
         ];
     }
@@ -272,13 +235,5 @@ final class TokenPair
     private static function hash(string $plain): string
     {
         return hash('sha256', $plain);
-    }
-
-    /** When the access token dies, or null when Sanctum is configured not to expire them. */
-    private static function accessExpiresAt(): ?Carbon
-    {
-        $minutes = config('sanctum.expiration');
-
-        return $minutes ? Carbon::now()->addMinutes((int) $minutes) : null;
     }
 }
