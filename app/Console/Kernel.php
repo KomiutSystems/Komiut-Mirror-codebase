@@ -145,6 +145,8 @@ class Kernel extends ConsoleKernel
         $schedule->command('bookings:release-expired')->everyMinute()->withoutOverlapping()->onOneServer();
         // Boda: advance stalled dispatch, end stale searches, offline silent riders, cancel abandoned rides.
         $schedule->command('boda:sweep')->everyMinute()->withoutOverlapping()->onOneServer();
+        $schedule->command('tracing:flush')->everyMinute()->withoutOverlapping()->onOneServer()
+            ->when(fn () => (bool) config('tracing.enabled', false));
         // Boda onboarding retention: stale applications, decided ID images, dead tokens and codes. 04:20 EAT.
         $schedule->command('boda:purge-applications')->dailyAt('01:20')->withoutOverlapping()->onOneServer();
         // A not-boarded refund that failed mid-request (ledger error, a deploy
