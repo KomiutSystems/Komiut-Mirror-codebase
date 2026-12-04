@@ -7,6 +7,8 @@ namespace App\Services\Routing;
 use App\Support\RedisRaw;
 use Closure;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
+use Predis\Connection\ConnectionException;
 
 final class RoutingState
 {
@@ -18,6 +20,12 @@ final class RoutingState
 
     private const DOWN = 'routing-state-down';
 
+    private const LOCAL_KEYS = [
+        self::FAILS => 'routing-osrm-fails',
+        self::OPEN => 'routing-osrm-open',
+        self::PROBE => 'routing-osrm-probe',
+    ];
+
     private const ACQUIRE = <<<'LUA'
         local open = redis.call('GET', KEYS[1])
         if not open then return {1, '', ''} end
@@ -26,13 +34,6 @@ final class RoutingState
             return {1, ARGV[2], open}
         end
         return {0, '', ''}
-        LUA;
-
-    private const SUCCESS = <<<'LUA'
-        if redis.call('GET', KEYS[1]) == ARGV[1] and redis.call('GET', KEYS[2]) == ARGV[2] then
-            redis.call('DEL', KEYS[1], KEYS[2], KEYS[3])
-        end
-        return 1
         LUA;
 
     private const FAILURE = <<<'LUA'
@@ -53,10 +54,22 @@ final class RoutingState
         return n
         LUA;
 
-    private const COUNT = <<<'LUA'
-        local n = redis.call('INCR', KEYS[1])
-        redis.call('EXPIRE', KEYS[1], ARGV[1])
-        return n
+    private const RECORD = <<<'LUA'
+        if ARGV[2] == '1' then
+            local open = redis.call('GET', KEYS[2])
+            if ARGV[4] ~= '' then
+                if open == ARGV[3] and redis.call('GET', KEYS[3]) == ARGV[4] then
+                    redis.call('DEL', KEYS[1], KEYS[2], KEYS[3])
+                end
+            elseif not open then
+                redis.call('DEL', KEYS[1])
+            end
+        end
+        for i = 4, #KEYS do
+            redis.call('INCRBY', KEYS[i], ARGV[i + 1])
+            redis.call('EXPIRE', KEYS[i], ARGV[1])
+        end
+        return 1
         LUA;
 
     /** @var array<string, array{value: int|string, expires: int}> */
@@ -66,101 +79,89 @@ final class RoutingState
 
     private string $probeOpen = '';
 
+    private bool $localProbe = false;
+
     private int $downUntil = 0;
+
+    private int $checkedDownUntil = 0;
 
     public function __construct(private readonly RedisRaw $redis) {}
 
     public function acquire(): bool
     {
-        $this->probeToken = '';
-        $this->probeOpen = '';
+        $this->clearProbe();
 
         return $this->safely(function (): bool {
-            $token = bin2hex(random_bytes(16));
             if ($this->inMemory()) {
-                $open = $this->get(self::OPEN);
-                if ($open === null) {
-                    return true;
-                }
-                if ((int) $open > now()->timestamp || $this->get(self::PROBE) !== null) {
-                    return false;
-                }
-                $this->put(self::PROBE, $token, $this->seconds('probe_seconds', 5));
-                $result = [1, $token, (string) $open];
-            } else {
-                $result = $this->redis->eval('boda_fast', self::ACQUIRE, [self::OPEN, self::PROBE], [now()->timestamp, $token, $this->seconds('probe_seconds', 5)]);
+                return $this->acquireStored();
+            }
+            $result = $this->redis->eval('boda_fast', self::ACQUIRE, [self::OPEN, self::PROBE], [
+                now()->timestamp, bin2hex(random_bytes(16)), $this->seconds('probe_seconds', 5),
+            ]);
+            if (! is_array($result) || count($result) !== 3) {
+                throw new \UnexpectedValueException('Invalid routing breaker reply.');
             }
             $this->probeToken = (string) $result[1];
             $this->probeOpen = (string) $result[2];
 
             return (int) $result[0] === 1;
-        }, true);
+        }, true, fn (): bool => $this->locally(fn (): bool => $this->acquireStored(true), false));
     }
 
     public function success(): void
     {
-        // Only the owned probe may close a circuit that other in-flight calls opened.
-        if ($this->probeToken === '') {
-            return;
-        }
-        $this->safely(function (): void {
-            if ($this->inMemory()) {
-                if ($this->ownsProbe()) {
-                    unset($this->memory[self::OPEN], $this->memory[self::PROBE], $this->memory[self::FAILS]);
-                }
-            } else {
-                $this->redis->eval('boda_fast', self::SUCCESS, [self::OPEN, self::PROBE, self::FAILS], [$this->probeOpen, $this->probeToken]);
-            }
-        });
-        $this->probeToken = '';
-        $this->probeOpen = '';
+        $this->record('', [], true);
     }
 
     public function failure(): void
     {
         $this->safely(function (): void {
-            $openSeconds = $this->seconds('open_seconds', 30);
-            $openUntil = now()->timestamp + $openSeconds;
             if ($this->inMemory()) {
-                if ($this->probeToken !== '') {
-                    if ($this->ownsProbe()) {
-                        $this->put(self::OPEN, $openUntil, $openSeconds + 60);
-                        unset($this->memory[self::FAILS], $this->memory[self::PROBE]);
-                    }
-
-                    return;
-                }
-                if ($this->get(self::OPEN) !== null) {
-                    return;
-                }
-                $n = (int) ($this->get(self::FAILS) ?? 0) + 1;
-                $ttl = $n === 1 ? $this->seconds('window_seconds', 30) : $this->memory[self::FAILS]['expires'] - now()->timestamp;
-                $this->put(self::FAILS, $n, $ttl);
-                if ($n >= $this->seconds('failures', 3)) {
-                    $this->put(self::OPEN, $openUntil, $openSeconds + 60);
-                    unset($this->memory[self::FAILS]);
-                }
+                $this->failureStored();
             } else {
                 $this->redis->eval('boda_fast', self::FAILURE, [self::FAILS, self::OPEN, self::PROBE], [
                     $this->seconds('window_seconds', 30), $this->seconds('failures', 3),
-                    $openUntil, $openSeconds + 60, $this->probeToken, $this->probeOpen,
+                    now()->timestamp + $this->seconds('open_seconds', 30), $this->seconds('open_seconds', 30) + 60,
+                    $this->localProbe ? '' : $this->probeToken, $this->probeOpen,
                 ]);
             }
-        });
-        $this->probeToken = '';
-        $this->probeOpen = '';
+        }, degraded: fn () => $this->locally(fn () => $this->failureStored(true), openOnContention: true));
+        $this->clearProbe();
     }
 
     public function count(string $op, string $outcome): void
     {
-        $this->safely(function () use ($op, $outcome): void {
-            $key = 'routing:stats:'.now()->format('Ymd-H').':'.$op.':'.$outcome;
-            if ($this->inMemory()) {
-                $this->put($key, (int) ($this->get($key) ?? 0) + 1, 8 * 86400);
-            } else {
-                $this->redis->eval('boda_fast', self::COUNT, [$key], [8 * 86400]);
+        $this->record($op, [$outcome => 1]);
+    }
+
+    /** @param array<string, int> $outcomes */
+    public function record(string $op, array $outcomes, bool $success = false): void
+    {
+        $this->safely(function () use ($op, $outcomes, $success): void {
+            $keys = [self::FAILS, self::OPEN, self::PROBE];
+            $args = [8 * 86400, $success ? 1 : 0, $this->probeOpen, $this->localProbe ? '' : $this->probeToken];
+            if ($this->inMemory() && $success) {
+                $this->successStored();
             }
-        });
+            foreach ($outcomes as $outcome => $amount) {
+                if ($amount <= 0) {
+                    continue;
+                }
+                $key = 'routing:stats:'.now()->format('Ymd-H').':'.$op.':'.$outcome;
+                if ($this->inMemory()) {
+                    $this->put($key, (int) ($this->get($key) ?? 0) + $amount, 8 * 86400);
+                } else {
+                    $keys[] = $key;
+                    $args[] = $amount;
+                }
+            }
+            if (! $this->inMemory()) {
+                $this->redis->eval('boda_fast', self::RECORD, $keys, $args);
+            }
+        }, degraded: fn () => $success ? $this->locally(fn () => $this->successStored(true)) : null);
+        if ($success) {
+            $this->clearProbe();
+        }
     }
 
     /** @return array<string, mixed>|null */
@@ -191,11 +192,11 @@ final class RoutingState
         });
     }
 
-    private function safely(Closure $callback, mixed $fallback = null): mixed
+    private function safely(Closure $callback, mixed $fallback = null, ?Closure $degraded = null): mixed
     {
         try {
-            if (! $this->inMemory() && ($this->downUntil > now()->timestamp || Cache::store('file')->has(self::DOWN))) {
-                return $fallback;
+            if (! $this->inMemory() && $this->isDown()) {
+                return $degraded === null ? $fallback : $degraded();
             }
             foreach ($this->memory as $key => $entry) {
                 if ($entry['expires'] <= now()->timestamp) {
@@ -204,20 +205,135 @@ final class RoutingState
             }
 
             return $callback();
-        } catch (\Throwable) {
+        } catch (\RedisException|ConnectionException $error) {
             $this->downUntil = now()->timestamp + 30;
             try {
-                Cache::store('file')->add(self::DOWN, 1, 30);
-            } catch (\Throwable) {
+                Cache::store('file')->put(self::DOWN, $this->downUntil, 30);
+                if (Cache::store('file')->add('routing-state-down-log', 1, 60)) {
+                    Log::warning('routing.state_down', ['error' => $error::class]);
+                }
+            } catch (\Throwable $loggingError) {
+                $this->report($loggingError);
             }
+
+            return $degraded === null ? $fallback : $degraded();
+        } catch (\Throwable $error) {
+            $this->report($error);
 
             return $fallback;
         }
     }
 
+    private function isDown(): bool
+    {
+        $now = now()->timestamp;
+        if ($this->downUntil > $now) {
+            return true;
+        }
+        if ($this->checkedDownUntil > $now) {
+            return false;
+        }
+        // One file read per second also lets other workers communicate an outage.
+        $this->checkedDownUntil = $now + 1;
+        $until = Cache::store('file')->get(self::DOWN);
+        if ($until !== null) {
+            $this->downUntil = max($now + 1, (int) $until);
+
+            return true;
+        }
+
+        return false;
+    }
+
+    private function locally(Closure $callback, mixed $fallback = null, bool $openOnContention = false): mixed
+    {
+        try {
+            $lock = Cache::store('file')->lock('routing-osrm-lock', 1);
+            $deadline = hrtime(true) + 50_000_000;
+            do {
+                if ($lock->get()) {
+                    try {
+                        return $callback();
+                    } finally {
+                        $lock->release();
+                    }
+                }
+                usleep(1000);
+            } while (hrtime(true) < $deadline);
+            if ($openOnContention) {
+                $seconds = $this->seconds('open_seconds', 30);
+                Cache::store('file')->add(self::LOCAL_KEYS[self::OPEN], now()->timestamp + $seconds, $seconds + 60);
+            }
+        } catch (\Throwable $error) {
+            $this->report($error);
+        }
+
+        return $fallback;
+    }
+
+    private function acquireStored(bool $local = false): bool
+    {
+        $open = $this->get(self::OPEN, $local);
+        if ($open === null) {
+            return true;
+        }
+        if ((int) $open > now()->timestamp || $this->get(self::PROBE, $local) !== null) {
+            return false;
+        }
+        $this->probeToken = bin2hex(random_bytes(16));
+        $this->probeOpen = (string) $open;
+        $this->localProbe = $local;
+        $this->put(self::PROBE, $this->probeToken, $this->seconds('probe_seconds', 5), $local);
+
+        return true;
+    }
+
+    private function failureStored(bool $local = false): void
+    {
+        if ($this->probeToken !== '' && $this->localProbe === $local) {
+            if ($this->ownsProbe($local)) {
+                $this->openStored($local);
+            }
+
+            return;
+        }
+        if ($this->get(self::OPEN, $local) !== null) {
+            return;
+        }
+        if ($local) {
+            Cache::store('file')->add(self::LOCAL_KEYS[self::FAILS], 0, $this->seconds('window_seconds', 30));
+            $n = (int) Cache::store('file')->increment(self::LOCAL_KEYS[self::FAILS]);
+        } else {
+            $n = (int) ($this->get(self::FAILS) ?? 0) + 1;
+            $ttl = $n === 1 ? $this->seconds('window_seconds', 30) : $this->memory[self::FAILS]['expires'] - now()->timestamp;
+            $this->put(self::FAILS, $n, $ttl);
+        }
+        if ($n >= $this->seconds('failures', 3)) {
+            $this->openStored($local);
+        }
+    }
+
+    private function openStored(bool $local): void
+    {
+        $seconds = $this->seconds('open_seconds', 30);
+        $this->put(self::OPEN, now()->timestamp + $seconds, $seconds + 60, $local);
+        $this->forget([self::FAILS, self::PROBE], $local);
+    }
+
+    private function successStored(bool $local = false): void
+    {
+        if ($this->probeToken !== '' && $this->localProbe === $local) {
+            if ($this->ownsProbe($local)) {
+                $this->forget([self::OPEN, self::PROBE, self::FAILS], $local);
+            }
+        } elseif ($this->get(self::OPEN, $local) === null) {
+            $this->forget([self::FAILS], $local);
+        }
+    }
+
     private function inMemory(): bool
     {
-        return config('routing.state', 'redis') === 'array';
+        return config('routing.state', 'redis') === 'array' && app()->runningUnitTests();
     }
 
     private function seconds(string $setting, int $default): int
@@ -225,18 +341,49 @@ final class RoutingState
         return max(1, (int) config('routing.breaker.'.$setting, $default));
     }
 
-    private function get(string $key): int|string|null
+    private function get(string $key, bool $local = false): int|string|null
     {
-        return $this->memory[$key]['value'] ?? null;
+        return $local ? Cache::store('file')->get(self::LOCAL_KEYS[$key]) : ($this->memory[$key]['value'] ?? null);
     }
 
-    private function put(string $key, int|string $value, int $ttl): void
+    private function put(string $key, int|string $value, int $ttl, bool $local = false): void
     {
-        $this->memory[$key] = ['value' => $value, 'expires' => now()->timestamp + $ttl];
+        if ($local) {
+            Cache::store('file')->put(self::LOCAL_KEYS[$key], $value, $ttl);
+        } else {
+            $this->memory[$key] = ['value' => $value, 'expires' => now()->timestamp + $ttl];
+        }
     }
 
-    private function ownsProbe(): bool
+    /** @param list<string> $keys */
+    private function forget(array $keys, bool $local = false): void
     {
-        return $this->get(self::PROBE) === $this->probeToken && (string) $this->get(self::OPEN) === $this->probeOpen;
+        foreach ($keys as $key) {
+            if ($local) {
+                Cache::store('file')->forget(self::LOCAL_KEYS[$key]);
+            } else {
+                unset($this->memory[$key]);
+            }
+        }
+    }
+
+    private function ownsProbe(bool $local): bool
+    {
+        return $this->get(self::PROBE, $local) === $this->probeToken && (string) $this->get(self::OPEN, $local) === $this->probeOpen;
+    }
+
+    private function clearProbe(): void
+    {
+        $this->probeToken = '';
+        $this->probeOpen = '';
+        $this->localProbe = false;
+    }
+
+    private function report(\Throwable $error): void
+    {
+        try {
+            report($error);
+        } catch (\Throwable) {
+        }
     }
 }

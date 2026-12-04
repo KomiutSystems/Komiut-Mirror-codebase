@@ -1,8 +1,6 @@
 <?php
 
 use Illuminate\Support\Str;
-use Pdo\Mysql;
-use Pdo\Pgsql;
 
 return [
 
@@ -60,14 +58,14 @@ return [
             'prefix_indexes' => true,
             'strict' => true,
             'engine' => null,
-            // specify master (write) and multiple slaves (read)
-            'write' => [
-                'host' => env('DB_HOST'),
+            //specify master (write) and multiple slaves (read)
+            'write'=> [
+                'host'=>env("DB_HOST")
             ],
-            'read' => [
-                'host' => [
-                    // env("DB_HOST_SLAVE_1"),
-                    env('DB_HOST_SLAVE_2'),
+            'read'=>[
+                'host'=>[
+                   // env("DB_HOST_SLAVE_1"),
+                    env("DB_HOST_SLAVE_2")
                 ],
             ],
             'options' => extension_loaded('pdo_mysql') ? array_filter([
@@ -75,10 +73,10 @@ return [
                 // deprecated the PDO::MYSQL_* aliases, which become errors in 9.0.
                 // The ternary short-circuits, so the deprecated constant is never
                 // evaluated on 8.5+, and Pdo\Mysql is never referenced below it.
-                (class_exists(Mysql::class)
-                    ? Mysql::ATTR_SSL_CA
-                    : PDO::MYSQL_ATTR_SSL_CA) => env('MYSQL_ATTR_SSL_CA'),
-                PDO::ATTR_TIMEOUT => 60,
+                (class_exists(\Pdo\Mysql::class)
+                    ? \Pdo\Mysql::ATTR_SSL_CA
+                    : \PDO::MYSQL_ATTR_SSL_CA) => env('MYSQL_ATTR_SSL_CA'),
+                \PDO::ATTR_TIMEOUT => 60,
             ]) : [],
 
         ],
@@ -132,13 +130,13 @@ return [
             'engine' => null,
             'options' => extension_loaded('pdo_mysql') ? array_filter([
                 // Same PHP 8.5 short-circuit as the connection above.
-                (class_exists(Mysql::class)
-                    ? Mysql::ATTR_SSL_CA
-                    : PDO::MYSQL_ATTR_SSL_CA) => env('LEGACY_MYSQL_ATTR_SSL_CA'),
+                (class_exists(\Pdo\Mysql::class)
+                    ? \Pdo\Mysql::ATTR_SSL_CA
+                    : \PDO::MYSQL_ATTR_SSL_CA) => env('LEGACY_MYSQL_ATTR_SSL_CA'),
                 // Much shorter than the 60s above: this is a cross-region hop on
                 // a scheduled task. A legacy box that has gone away must fail the
                 // run quickly and loudly rather than hold a scheduler slot open.
-                PDO::ATTR_TIMEOUT => 10,
+                \PDO::ATTR_TIMEOUT => 10,
             ]) : [],
         ],
 
@@ -160,9 +158,9 @@ return [
                 // DEALLOCATE): PQexecParams, parameters still sent apart from
                 // the SQL and typed by the server -- NOT client-side emulation,
                 // which would change how values compare. ~0.5-1ms a query.
-                (class_exists(Pgsql::class)
-                    ? Pgsql::ATTR_DISABLE_PREPARES
-                    : PDO::PGSQL_ATTR_DISABLE_PREPARES) => true,
+                (class_exists(\Pdo\Pgsql::class)
+                    ? \Pdo\Pgsql::ATTR_DISABLE_PREPARES
+                    : \PDO::PGSQL_ATTR_DISABLE_PREPARES) => true,
                 // Keep each php-fpm worker's connection between requests: a
                 // new one is TLS + SCRAM, ~27ms, paid by every request today --
                 // a third of a typical response and of every M-Pesa ack. PDO
@@ -173,7 +171,7 @@ return [
                 // set_config(.., false), session advisory locks, temp tables):
                 // it would carry into the next request on that worker. Use
                 // SET LOCAL and pg_advisory_xact_lock, as the code does today.
-                PDO::ATTR_PERSISTENT => (bool) env('DB_PERSISTENT', false),
+                \PDO::ATTR_PERSISTENT => (bool) env('DB_PERSISTENT', false),
             ] : [],
         ],
 
@@ -245,6 +243,7 @@ return [
             'database' => env('REDIS_CACHE_DB', '1'),
         ],
 
+        // Connect, AUTH and SELECT can consume about 0.15s in total.
         'boda_fast' => [
             'url' => env('REDIS_URL'),
             'host' => env('REDIS_HOST', '127.0.0.1'),
@@ -253,9 +252,9 @@ return [
             'port' => env('REDIS_PORT', '6379'),
             'database' => env('BODA_REDIS_DB', env('REDIS_DB', '0')),
             'prefix' => '',
-            'timeout' => 0.1,
-            'read_timeout' => 0.1,
-            'read_write_timeout' => 0.1,
+            'timeout' => 0.05,
+            'read_timeout' => 0.05,
+            'read_write_timeout' => 0.05,
             'retry_interval' => 0,
             'max_retries' => 0,
         ],
