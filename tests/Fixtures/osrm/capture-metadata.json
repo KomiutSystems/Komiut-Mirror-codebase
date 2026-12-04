@@ -1,0 +1,1804 @@
+{
+  "captured_at_utc": "2026-12-04T14:33:04.090815+00:00",
+  "osm_extract_timestamp": "2026-12-03T23:00:51Z",
+  "source_kenya_pbf_md5": "eb2ef1726c19c193e5c0fe6a8412897a",
+  "profile_sha256": "243103281d1ea21fb1dec25621b8f996598b7ab8a2c1df6907042fe4a070c6d0",
+  "lock_env": [
+    "OSRM_RELEASE=26.11.0",
+    "OSRM_IMAGE=ghcr.io/project-osrm/osrm-backend:26.11.0-debian@sha256:e1929ae2818226284d7ef007329098a30851c11528ab3712bc9c8d68da78278b"
+  ],
+  "requests": [
+    {
+      "label": "route_ok",
+      "service": "route",
+      "coordinates_lng_lat": [
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.8108,
+          -1.2676
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "overview": "full",
+        "geometries": "polyline",
+        "steps": "false",
+        "alternatives": "false"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 17.233
+    },
+    {
+      "label": "table_ok",
+      "service": "table",
+      "coordinates_lng_lat": [
+        [
+          36.8238,
+          -1.287
+        ],
+        [
+          36.8244,
+          -1.287
+        ],
+        [
+          36.825,
+          -1.287
+        ],
+        [
+          36.8256,
+          -1.287
+        ],
+        [
+          36.8262,
+          -1.287
+        ],
+        [
+          36.8238,
+          -1.2864
+        ],
+        [
+          36.8244,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.8256,
+          -1.2864
+        ],
+        [
+          36.8262,
+          -1.2864
+        ],
+        [
+          36.8238,
+          -1.2858
+        ],
+        [
+          36.8244,
+          -1.2858
+        ],
+        [
+          36.825,
+          -1.2858
+        ],
+        [
+          36.8256,
+          -1.2858
+        ],
+        [
+          36.8262,
+          -1.2858
+        ],
+        [
+          36.825,
+          -1.2864
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "sources": "0;1;2;3;4;5;6;7;8;9;10;11;12;13;14",
+        "destinations": "15",
+        "annotations": "distance,duration"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 11.295
+    },
+    {
+      "label": "nearest_ok",
+      "service": "nearest",
+      "coordinates_lng_lat": [
+        [
+          36.825,
+          -1.2864
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "number": "1"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 4.313
+    },
+    {
+      "label": "error_invalidquery",
+      "service": "route",
+      "coordinates_lng_lat": [
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.8108,
+          -1.2676
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "overview": "not-a-valid-option"
+      },
+      "status": 400,
+      "code": "InvalidQuery",
+      "elapsed_ms": 4.373
+    },
+    {
+      "label": "error_toobig",
+      "service": "table",
+      "coordinates_lng_lat": [
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.825,
+          -1.2864
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "annotations": "distance,duration"
+      },
+      "status": 400,
+      "code": "TooBig",
+      "elapsed_ms": 4.118
+    },
+    {
+      "label": "bad_pin_probe",
+      "service": "nearest",
+      "coordinates_lng_lat": [
+        [
+          36.83,
+          -1.45
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "number": "1"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 3.26
+    },
+    {
+      "label": "error_nosegment",
+      "service": "route",
+      "coordinates_lng_lat": [
+        [
+          36.83,
+          -1.45
+        ],
+        [
+          36.825,
+          -1.2864
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "radiuses": "200;200",
+        "overview": "false"
+      },
+      "status": 400,
+      "code": "NoSegment",
+      "elapsed_ms": 2.834
+    },
+    {
+      "label": "partial_table_probe",
+      "service": "table",
+      "coordinates_lng_lat": [
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.83,
+          -1.45
+        ],
+        [
+          36.825,
+          -1.2864
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "sources": "0;1",
+        "destinations": "2",
+        "annotations": "distance,duration",
+        "snapping": "any"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 6.449
+    },
+    {
+      "label": "partial_table_probe",
+      "service": "table",
+      "coordinates_lng_lat": [
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.88,
+          -1.4
+        ],
+        [
+          36.825,
+          -1.2864
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "sources": "0;1",
+        "destinations": "2",
+        "annotations": "distance,duration",
+        "snapping": "any"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 4.472
+    },
+    {
+      "label": "partial_table_probe",
+      "service": "table",
+      "coordinates_lng_lat": [
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          37.14,
+          -1.49
+        ],
+        [
+          36.825,
+          -1.2864
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "sources": "0;1",
+        "destinations": "2",
+        "annotations": "distance,duration",
+        "snapping": "any"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 6.106
+    },
+    {
+      "label": "partial_table_probe",
+      "service": "table",
+      "coordinates_lng_lat": [
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.61,
+          -1.49
+        ],
+        [
+          36.825,
+          -1.2864
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "sources": "0;1",
+        "destinations": "2",
+        "annotations": "distance,duration",
+        "snapping": "any"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 7.123
+    },
+    {
+      "label": "partial_table_probe",
+      "service": "table",
+      "coordinates_lng_lat": [
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          37.14,
+          -1.06
+        ],
+        [
+          36.825,
+          -1.2864
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "sources": "0;1",
+        "destinations": "2",
+        "annotations": "distance,duration",
+        "snapping": "any"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 4.088
+    },
+    {
+      "label": "partial_table_probe",
+      "service": "table",
+      "coordinates_lng_lat": [
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.9,
+          -1.46
+        ],
+        [
+          36.825,
+          -1.2864
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "sources": "0;1",
+        "destinations": "2",
+        "annotations": "distance,duration",
+        "snapping": "any"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 5.724
+    },
+    {
+      "label": "partial_table_probe",
+      "service": "table",
+      "coordinates_lng_lat": [
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.72,
+          -1.38
+        ],
+        [
+          36.825,
+          -1.2864
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "sources": "0;1",
+        "destinations": "2",
+        "annotations": "distance,duration",
+        "snapping": "any"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 14.863
+    },
+    {
+      "label": "partial_table_probe",
+      "service": "table",
+      "coordinates_lng_lat": [
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.7,
+          -1.2
+        ],
+        [
+          36.825,
+          -1.2864
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "sources": "0;1",
+        "destinations": "2",
+        "annotations": "distance,duration",
+        "snapping": "any"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 4.159
+    },
+    {
+      "label": "partial_table_probe",
+      "service": "table",
+      "coordinates_lng_lat": [
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          37.05,
+          -1.35
+        ],
+        [
+          36.825,
+          -1.2864
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "sources": "0;1",
+        "destinations": "2",
+        "annotations": "distance,duration",
+        "snapping": "any"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 4.723
+    },
+    {
+      "label": "partial_table_probe",
+      "service": "table",
+      "coordinates_lng_lat": [
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.98,
+          -1.1
+        ],
+        [
+          36.825,
+          -1.2864
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "sources": "0;1",
+        "destinations": "2",
+        "annotations": "distance,duration",
+        "snapping": "any"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 4.673
+    },
+    {
+      "label": "trace_road_lookup_Moi Avenue",
+      "service": "nearest",
+      "coordinates_lng_lat": [
+        [
+          36.823,
+          -1.283
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "number": "20"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 7.514
+    },
+    {
+      "label": "trace_road_lookup_Uhuru Highway",
+      "service": "nearest",
+      "coordinates_lng_lat": [
+        [
+          36.817,
+          -1.2895
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "number": "20"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 6.17
+    },
+    {
+      "label": "trace_source_route",
+      "service": "route",
+      "coordinates_lng_lat": [
+        [
+          36.823004,
+          -1.282995
+        ],
+        [
+          36.818358,
+          -1.288842
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "overview": "full",
+        "geometries": "geojson",
+        "steps": "true",
+        "alternatives": "false"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 23.285
+    },
+    {
+      "label": "match_ok",
+      "service": "match",
+      "coordinates_lng_lat": [
+        [
+          36.823004,
+          -1.282995
+        ],
+        [
+          36.822477,
+          -1.282574
+        ],
+        [
+          36.821948,
+          -1.282156
+        ],
+        [
+          36.821398,
+          -1.282281
+        ],
+        [
+          36.821569,
+          -1.282848
+        ],
+        [
+          36.822094,
+          -1.283271
+        ],
+        [
+          36.822638,
+          -1.283667
+        ],
+        [
+          36.822506,
+          -1.283994
+        ],
+        [
+          36.821897,
+          -1.284285
+        ],
+        [
+          36.821293,
+          -1.284586
+        ],
+        [
+          36.820688,
+          -1.284883
+        ],
+        [
+          36.820094,
+          -1.285203
+        ],
+        [
+          36.819501,
+          -1.285523
+        ],
+        [
+          36.818909,
+          -1.285847
+        ],
+        [
+          36.818308,
+          -1.286152
+        ],
+        [
+          36.817703,
+          -1.286452
+        ],
+        [
+          36.81769,
+          -1.286994
+        ],
+        [
+          36.817991,
+          -1.287598
+        ],
+        [
+          36.81829,
+          -1.288203
+        ],
+        [
+          36.818586,
+          -1.288809
+        ],
+        [
+          36.818871,
+          -1.28942
+        ],
+        [
+          36.819168,
+          -1.290025
+        ],
+        [
+          36.819459,
+          -1.290634
+        ],
+        [
+          36.819756,
+          -1.291239
+        ],
+        [
+          36.820072,
+          -1.291836
+        ],
+        [
+          36.820388,
+          -1.292432
+        ],
+        [
+          36.820425,
+          -1.292928
+        ],
+        [
+          36.820113,
+          -1.292437
+        ],
+        [
+          36.819818,
+          -1.291831
+        ],
+        [
+          36.819529,
+          -1.291221
+        ],
+        [
+          36.819221,
+          -1.290621
+        ],
+        [
+          36.818922,
+          -1.290017
+        ],
+        [
+          36.818631,
+          -1.289408
+        ],
+        [
+          36.818358,
+          -1.288842
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "radiuses": "20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20",
+        "overview": "false",
+        "gaps": "split",
+        "tidy": "false",
+        "timestamps": "1796374800;1796374812;1796374824;1796374836;1796374848;1796374860;1796374872;1796374884;1796374896;1796374908;1796374920;1796374932;1796374944;1796374956;1796374968;1796374980;1796374992;1796375004;1796375016;1796375028;1796375040;1796375052;1796375064;1796375076;1796375088;1796375100;1796375112;1796375124;1796375136;1796375148;1796375160;1796375172;1796375184;1796375196"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 128.556
+    },
+    {
+      "label": "match_gaps",
+      "service": "match",
+      "coordinates_lng_lat": [
+        [
+          36.823004,
+          -1.282995
+        ],
+        [
+          36.822477,
+          -1.282574
+        ],
+        [
+          36.821948,
+          -1.282156
+        ],
+        [
+          36.821398,
+          -1.282281
+        ],
+        [
+          36.821569,
+          -1.282848
+        ],
+        [
+          36.822094,
+          -1.283271
+        ],
+        [
+          36.822638,
+          -1.283667
+        ],
+        [
+          36.822506,
+          -1.283994
+        ],
+        [
+          36.821897,
+          -1.284285
+        ],
+        [
+          36.821293,
+          -1.284586
+        ],
+        [
+          36.820688,
+          -1.284883
+        ],
+        [
+          36.820094,
+          -1.285203
+        ],
+        [
+          36.819501,
+          -1.285523
+        ],
+        [
+          36.818909,
+          -1.285847
+        ],
+        [
+          36.818308,
+          -1.286152
+        ],
+        [
+          36.817703,
+          -1.286452
+        ],
+        [
+          36.81769,
+          -1.286994
+        ],
+        [
+          36.817991,
+          -1.287598
+        ],
+        [
+          36.81829,
+          -1.288203
+        ],
+        [
+          36.818586,
+          -1.288809
+        ],
+        [
+          36.818871,
+          -1.28942
+        ],
+        [
+          36.819168,
+          -1.290025
+        ],
+        [
+          36.819459,
+          -1.290634
+        ],
+        [
+          36.819756,
+          -1.291239
+        ],
+        [
+          36.820072,
+          -1.291836
+        ],
+        [
+          36.820388,
+          -1.292432
+        ],
+        [
+          36.820425,
+          -1.292928
+        ],
+        [
+          36.820113,
+          -1.292437
+        ],
+        [
+          36.819818,
+          -1.291831
+        ],
+        [
+          36.819529,
+          -1.291221
+        ],
+        [
+          36.819221,
+          -1.290621
+        ],
+        [
+          36.818922,
+          -1.290017
+        ],
+        [
+          36.818631,
+          -1.289408
+        ],
+        [
+          36.818358,
+          -1.288842
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "radiuses": "20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20;20",
+        "overview": "false",
+        "gaps": "split",
+        "tidy": "false",
+        "timestamps": "1796374800;1796374812;1796374824;1796374836;1796374848;1796374860;1796374872;1796374884;1796374896;1796374908;1796374920;1796374932;1796374944;1796374956;1796374968;1796374980;1796374992;1796375184;1796375196;1796375208;1796375220;1796375232;1796375244;1796375256;1796375268;1796375280;1796375292;1796375304;1796375316;1796375328;1796375340;1796375352;1796375364;1796375376"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 58.702
+    },
+    {
+      "label": "smoke_baseline_Kencom -> Westlands",
+      "service": "route",
+      "coordinates_lng_lat": [
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.8108,
+          -1.2676
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "overview": "false",
+        "steps": "false",
+        "alternatives": "false"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 5.403
+    },
+    {
+      "label": "smoke_baseline_CBD -> Kilimani",
+      "service": "route",
+      "coordinates_lng_lat": [
+        [
+          36.825,
+          -1.2864
+        ],
+        [
+          36.785,
+          -1.2924
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "overview": "false",
+        "steps": "false",
+        "alternatives": "false"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 36.928
+    },
+    {
+      "label": "smoke_baseline_Ngara -> Upper Hill",
+      "service": "route",
+      "coordinates_lng_lat": [
+        [
+          36.8315,
+          -1.2745
+        ],
+        [
+          36.8172,
+          -1.3008
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "overview": "false",
+        "steps": "false",
+        "alternatives": "false"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 29.191
+    },
+    {
+      "label": "smoke_baseline_South B -> CBD",
+      "service": "route",
+      "coordinates_lng_lat": [
+        [
+          36.8336,
+          -1.311
+        ],
+        [
+          36.825,
+          -1.2864
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "overview": "false",
+        "steps": "false",
+        "alternatives": "false"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 14.398
+    },
+    {
+      "label": "smoke_baseline_Lavington -> Yaya Centre",
+      "service": "route",
+      "coordinates_lng_lat": [
+        [
+          36.7704,
+          -1.2805
+        ],
+        [
+          36.7871,
+          -1.2929
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "overview": "false",
+        "steps": "false",
+        "alternatives": "false"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 43.329
+    },
+    {
+      "label": "smoke_baseline_Kasarani -> Roysambu",
+      "service": "route",
+      "coordinates_lng_lat": [
+        [
+          36.897,
+          -1.2226
+        ],
+        [
+          36.8858,
+          -1.2185
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "overview": "false",
+        "steps": "false",
+        "alternatives": "false"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 24.057
+    },
+    {
+      "label": "smoke_baseline_Eastleigh -> Pangani",
+      "service": "route",
+      "coordinates_lng_lat": [
+        [
+          36.8492,
+          -1.2736
+        ],
+        [
+          36.8364,
+          -1.2648
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "overview": "false",
+        "steps": "false",
+        "alternatives": "false"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 13.947
+    },
+    {
+      "label": "smoke_baseline_Langata -> Karen",
+      "service": "route",
+      "coordinates_lng_lat": [
+        [
+          36.7687,
+          -1.3318
+        ],
+        [
+          36.685,
+          -1.3197
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "overview": "false",
+        "steps": "false",
+        "alternatives": "false"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 61.803
+    },
+    {
+      "label": "smoke_baseline_Embakasi -> Donholm",
+      "service": "route",
+      "coordinates_lng_lat": [
+        [
+          36.8941,
+          -1.3151
+        ],
+        [
+          36.889,
+          -1.2967
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "overview": "false",
+        "steps": "false",
+        "alternatives": "false"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 15.258
+    },
+    {
+      "label": "smoke_baseline_Kawangware -> Dagoretti Corner",
+      "service": "route",
+      "coordinates_lng_lat": [
+        [
+          36.7498,
+          -1.285
+        ],
+        [
+          36.7585,
+          -1.3004
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "overview": "false",
+        "steps": "false",
+        "alternatives": "false"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 47.487
+    },
+    {
+      "label": "expressway_exclusion",
+      "service": "route",
+      "coordinates_lng_lat": [
+        [
+          36.8108,
+          -1.2676
+        ],
+        [
+          36.9278,
+          -1.3192
+        ]
+      ],
+      "query": {
+        "generate_hints": "false",
+        "steps": "true",
+        "overview": "false",
+        "alternatives": "false"
+      },
+      "status": 200,
+      "code": "Ok",
+      "elapsed_ms": 55.488
+    }
+  ],
+  "fixture_provenance": {
+    "route_ok.json": "Unmodified real OSRM response to fixed public Nairobi coordinates",
+    "table_ok.json": "Unmodified real OSRM response to fixed public Nairobi coordinates",
+    "nearest_ok.json": "Unmodified real OSRM response to fixed public Nairobi coordinates",
+    "error_invalidquery.json": "Unmodified real OSRM response to fixed public Nairobi coordinates",
+    "error_toobig.json": "Real 101x101 table rejection; pinned OSRM permits 101x1, so the originally proposed 101x1 request is not TooBig",
+    "error_nosegment.json": "Real NoSegment for an in-bbox point more than 200m off-network, with a 200m request radius matching the configured snap limit",
+    "table_partial_null.json": "Existing synthetic mixed-null fixture retained: ten bounded real Nairobi probes did not produce both a reachable and an unreachable cell",
+    "match_ok.json": "Real OSRM match response to route-derived synthetic samples on Moi Avenue to Uhuru Highway; generated 12-second timestamps, not ridden GPS",
+    "match_gaps.json": "Real OSRM match response to the same route-derived synthetic samples with a generated 3-minute gap; not ridden GPS"
+  },
+  "off_network_pin": {
+    "coordinate_lng_lat": [
+      36.83,
+      -1.45
+    ],
+    "nearest_distance_m": 239.982397
+  },
+  "matching_input": {
+    "provenance": "Synthetic test samples derived from a real OSM road route; not a ridden GPS trace",
+    "start_waypoint": {
+      "nodes": [
+        13944231034,
+        10873345305
+      ],
+      "name": "Moi Avenue",
+      "location": [
+        36.823004,
+        -1.282995
+      ],
+      "distance": 0.7098202274
+    },
+    "end_waypoint": {
+      "nodes": [
+        2491489626,
+        2491489626
+      ],
+      "name": "Uhuru Highway",
+      "location": [
+        36.818358,
+        -1.288842
+      ],
+      "distance": 167.7362679
+    },
+    "spacing_m": 75.0,
+    "coordinates_lng_lat": [
+      [
+        36.823004,
+        -1.282995
+      ],
+      [
+        36.822477,
+        -1.282574
+      ],
+      [
+        36.821948,
+        -1.282156
+      ],
+      [
+        36.821398,
+        -1.282281
+      ],
+      [
+        36.821569,
+        -1.282848
+      ],
+      [
+        36.822094,
+        -1.283271
+      ],
+      [
+        36.822638,
+        -1.283667
+      ],
+      [
+        36.822506,
+        -1.283994
+      ],
+      [
+        36.821897,
+        -1.284285
+      ],
+      [
+        36.821293,
+        -1.284586
+      ],
+      [
+        36.820688,
+        -1.284883
+      ],
+      [
+        36.820094,
+        -1.285203
+      ],
+      [
+        36.819501,
+        -1.285523
+      ],
+      [
+        36.818909,
+        -1.285847
+      ],
+      [
+        36.818308,
+        -1.286152
+      ],
+      [
+        36.817703,
+        -1.286452
+      ],
+      [
+        36.81769,
+        -1.286994
+      ],
+      [
+        36.817991,
+        -1.287598
+      ],
+      [
+        36.81829,
+        -1.288203
+      ],
+      [
+        36.818586,
+        -1.288809
+      ],
+      [
+        36.818871,
+        -1.28942
+      ],
+      [
+        36.819168,
+        -1.290025
+      ],
+      [
+        36.819459,
+        -1.290634
+      ],
+      [
+        36.819756,
+        -1.291239
+      ],
+      [
+        36.820072,
+        -1.291836
+      ],
+      [
+        36.820388,
+        -1.292432
+      ],
+      [
+        36.820425,
+        -1.292928
+      ],
+      [
+        36.820113,
+        -1.292437
+      ],
+      [
+        36.819818,
+        -1.291831
+      ],
+      [
+        36.819529,
+        -1.291221
+      ],
+      [
+        36.819221,
+        -1.290621
+      ],
+      [
+        36.818922,
+        -1.290017
+      ],
+      [
+        36.818631,
+        -1.289408
+      ],
+      [
+        36.818358,
+        -1.288842
+      ]
+    ],
+    "timestamps_generated_12s": [
+      1796374800,
+      1796374812,
+      1796374824,
+      1796374836,
+      1796374848,
+      1796374860,
+      1796374872,
+      1796374884,
+      1796374896,
+      1796374908,
+      1796374920,
+      1796374932,
+      1796374944,
+      1796374956,
+      1796374968,
+      1796374980,
+      1796374992,
+      1796375004,
+      1796375016,
+      1796375028,
+      1796375040,
+      1796375052,
+      1796375064,
+      1796375076,
+      1796375088,
+      1796375100,
+      1796375112,
+      1796375124,
+      1796375136,
+      1796375148,
+      1796375160,
+      1796375172,
+      1796375184,
+      1796375196
+    ],
+    "timestamps_generated_with_3minute_gap": [
+      1796374800,
+      1796374812,
+      1796374824,
+      1796374836,
+      1796374848,
+      1796374860,
+      1796374872,
+      1796374884,
+      1796374896,
+      1796374908,
+      1796374920,
+      1796374932,
+      1796374944,
+      1796374956,
+      1796374968,
+      1796374980,
+      1796374992,
+      1796375184,
+      1796375196,
+      1796375208,
+      1796375220,
+      1796375232,
+      1796375244,
+      1796375256,
+      1796375268,
+      1796375280,
+      1796375292,
+      1796375304,
+      1796375316,
+      1796375328,
+      1796375340,
+      1796375352,
+      1796375364,
+      1796375376
+    ]
+  },
+  "expressway_step_names": [
+    "",
+    "Mogotio Road",
+    "Chiromo Lane",
+    "Chiromo Road",
+    "Chiromo Road",
+    "Uhuru Highway",
+    "Uhuru Highway",
+    "Uhuru Highway",
+    "Uhuru Highway",
+    "Uhuru Highway",
+    "Uhuru Highway",
+    "Uhuru Highway",
+    "Uhuru Highway",
+    "Uhuru Highway",
+    "Mombasa Road",
+    "Mombasa Road",
+    "",
+    "",
+    "Airport North Road",
+    "Airport North Road",
+    "Shreeji Road",
+    "Shreeji Road",
+    "",
+    "",
+    "",
+    ""
+  ],
+  "smoke_pin_correction": {
+    "name": "Langata -> Karen",
+    "original_from_lat_lng": [
+      -1.3318,
+      36.7687
+    ],
+    "corrected_from_lat_lng": [
+      -1.3321,
+      36.7668
+    ],
+    "original_expected_km": 11.726,
+    "corrected_expected_km": 11.723,
+    "reason": "The original test origin is beyond the unchanged 200m snap limit; use the nearest routable road coordinate rounded to four decimals."
+  }
+}

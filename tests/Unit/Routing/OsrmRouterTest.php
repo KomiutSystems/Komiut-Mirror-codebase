@@ -155,6 +155,41 @@ final class OsrmRouterTest extends TestCase
         Http::assertSentCount(1);
     }
 
+    /** @return array<string, array{string, string, string}> */
+    public static function capturedRequestErrors(): array
+    {
+        return [
+            'real invalid query' => ['error_invalidquery', 'InvalidQuery', 'route'],
+            'real oversized table' => ['error_toobig', 'TooBig', 'table'],
+        ];
+    }
+
+    #[Test]
+    #[DataProvider('capturedRequestErrors')]
+    public function captured_request_errors_are_infrastructure_failures(string $fixture, string $code, string $service): void
+    {
+        $body = $this->osrmFixture($fixture);
+        $this->assertSame($code, $body['code']);
+        $this->fakeOsrm(["*/{$service}/v1/driving/*" => Http::response($body, 400)]);
+        $router = new OsrmRouter;
+        $from = new Point(-1.2864, 36.825);
+        $to = new Point(-1.2676, 36.8108);
+
+        try {
+            if ($service === 'route') {
+                $router->route($from, $to);
+            } else {
+                $router->toOne([37 => $from], $to);
+            }
+            $this->fail('Expected RoutingUnavailable.');
+        } catch (RoutingUnavailable $e) {
+            $this->assertTrue($e->infrastructure);
+            $this->assertSame($code, $e->getMessage());
+            $this->assertNull($e->getPrevious());
+        }
+        Http::assertSentCount(1);
+    }
+
     /** @return array<string, array{0: string, 1: mixed}> */
     public static function malformedRoutes(): array
     {

@@ -1,4 +1,4 @@
 {
-  "code": "NoSegment",
-  "message": "Could not find a matching segment for coordinate."
+  "message": "Could not find a matching segment for coordinate 0",
+  "code": "NoSegment"
 }

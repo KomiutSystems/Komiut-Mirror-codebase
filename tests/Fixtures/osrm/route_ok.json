@@ -2,27 +2,37 @@
   "code": "Ok",
   "routes": [
     {
-      "distance": 4567.89,
-      "duration": 9876,
-      "geometry": "~fzFgkw_Fkf@z^cmAzw@",
-      "legs": []
+      "legs": [
+        {
+          "steps": [],
+          "weight": 506,
+          "summary": "",
+          "duration": 483.5,
+          "distance": 3130.6
+        }
+      ],
+      "weight_name": "routability",
+      "geometry": "|fzFgkw_F}@wBGWA?AGs@XMEeAf@gBx@YVURW\\w@bAkAvAEF{@jAQTaArA[`@A@gBbCgAxAW`@[`@SXSVKNQRMPA@AAKIWQEEWQOKKGMGK?QBK@QBc@HYH[Dc@Hc@Hc@LKLMNYVa@RWJUFUBc@DWAGCUEYKKGKGIGMMEKKOQKUMQCYLQ`@Qd@c@bAQXW`@g@j@cCdCa@^i@h@o@j@YXw@z@uBrCkArAOPKJiBlB_@b@UVSVINELU~@KXOXQRQRi@j@BHAHELOFYFg@b@QLA@[NURCBGDe@ZyDjCgBvA_@TULC@YPWHg@FsAJ_AFY@a@BaBJXd@^d@pA|AZ^mA~@]e@",
+      "weight": 506,
+      "duration": 483.5,
+      "distance": 3130.6
     }
   ],
   "waypoints": [
     {
-      "distance": 3.1,
-      "name": "",
+      "distance": 1.140183548,
+      "name": "Nkurumah Avenue",
       "location": [
-        36.825,
-        -1.2864
+        36.824995,
+        -1.286391
       ]
     },
     {
-      "distance": 4.2,
+      "distance": 21.48520876,
       "name": "",
       "location": [
-        36.8108,
-        -1.2676
+        36.810919,
+        -1.267753
       ]
     }
   ]

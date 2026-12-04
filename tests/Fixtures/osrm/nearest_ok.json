@@ -2,16 +2,16 @@
   "code": "Ok",
   "waypoints": [
     {
-      "distance": 2,
-      "name": "",
-      "location": [
-        36.825,
-        -1.2864
-      ],
       "nodes": [
-        123,
-        124
-      ]
+        5555074045,
+        5555074045
+      ],
+      "name": "Nkurumah Avenue",
+      "location": [
+        36.824995,
+        -1.286391
+      ],
+      "distance": 1.140183548
     }
   ]
 }
