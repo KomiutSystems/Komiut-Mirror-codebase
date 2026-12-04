@@ -4,18 +4,23 @@ declare(strict_types=1);
 
 use App\Http\Controllers\APIs\Boda\RiderController;
 use App\Http\Controllers\APIs\Boda\RiderRidesController;
+use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Route;
 
 // Boda rider. Required inside $mobileApi's user_status_api group, once per prefix: no ->name().
 $bodaWrite = ['auth:sanctum', 'user_status_api', 'idempotent'];
 
 Route::get('boda/rider/me', [RiderController::class, 'me'])->middleware('auth:sanctum');
+Route::post('boda/rider/intro/seen', [RiderController::class, 'introSeen'])->middleware(array_map(
+    static fn (string $middleware): string => $middleware === 'idempotent' ? 'idempotent:brand' : $middleware,
+    $bodaWrite,
+));
 Route::post('boda/rider/online', [RiderController::class, 'online'])->middleware('auth:sanctum');
 Route::post('boda/rider/offline', [RiderController::class, 'offline'])->middleware('auth:sanctum');
 // Pings every few seconds: own bucket, off the shared 60/min api limiter.
 Route::post('boda/rider/location', [RiderController::class, 'location'])
     ->middleware(['auth:sanctum', 'throttle:30,1,boda-ping'])
-    ->withoutMiddleware(\Illuminate\Routing\Middleware\ThrottleRequests::class.':api');
+    ->withoutMiddleware(ThrottleRequests::class.':api');
 Route::get('boda/rider/earnings', [RiderController::class, 'earnings'])->middleware('auth:sanctum');
 
 Route::get('boda/rider/offer', [RiderRidesController::class, 'offer'])->middleware('auth:sanctum');

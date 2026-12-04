@@ -69,6 +69,9 @@ class BodaApplication extends Model
         'insurance_expires_on' => 'date',
         'insurance_verified_at' => 'datetime',
         'last_activity_at' => 'datetime',
+        'terms_accepted_at' => 'datetime',
+        'terms_version' => 'string',
+        'safety_gear_declared_at' => 'datetime',
     ];
 
     /** @return HasMany<BodaApplicationItem, $this> */

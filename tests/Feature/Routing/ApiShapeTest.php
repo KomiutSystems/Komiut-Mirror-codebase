@@ -36,6 +36,11 @@ final class ApiShapeTest extends QueueTestCase
             'onboarding_application' => [],
             'rider_me' => [],
         ],
+        'P1B' => [
+            'onboarding_verify' => ['application.terms_accepted', 'application.safety_gear', 'application.terms_version', 'application.terms_url', 'application.accepted_terms_version'],
+            'onboarding_application' => ['application.terms_accepted', 'application.safety_gear', 'application.terms_version', 'application.terms_url', 'application.accepted_terms_version'],
+            'rider_me' => ['intro_seen_at'],
+        ],
     ];
 
     protected function setUp(): void
@@ -135,6 +140,7 @@ final class ApiShapeTest extends QueueTestCase
             ->assertJsonPath('open_ride', null)
             ->assertJsonPath('offer', null)
             ->assertJsonPath('ready_to_ride', true)
+            ->assertJsonPath('intro_seen_at', null)
             ->assertJsonPath('missing', []);
 
         $this->assertSnapshot('rider_me', $response);
@@ -156,6 +162,7 @@ final class ApiShapeTest extends QueueTestCase
             'offer' => null,
             'ready_to_ride' => false,
             'missing' => [],
+            'intro_seen_at' => null,
         ]);
 
         Http::assertNothingSent();
@@ -174,7 +181,12 @@ final class ApiShapeTest extends QueueTestCase
             ->assertJsonPath('application.phone', '0798765432')
             ->assertJsonPath('application.plate', null)
             ->assertJsonPath('application.colour', null)
-            ->assertJsonPath('application.ready_to_ride', false);
+            ->assertJsonPath('application.ready_to_ride', false)
+            ->assertJsonPath('application.terms_accepted', false)
+            ->assertJsonPath('application.safety_gear', false)
+            ->assertJsonPath('application.terms_version', null)
+            ->assertJsonPath('application.terms_url', null)
+            ->assertJsonPath('application.accepted_terms_version', null);
         $this->assertSnapshot('onboarding_application', $response);
         $this->assertSame(['face', 'plate', 'bike', 'id_front', 'licence', 'insurance'], array_column($response->json('application.items'), 'key'));
         $this->assertSame(array_fill(0, 6, 'missing'), array_column($response->json('application.items'), 'state'));
@@ -197,7 +209,7 @@ final class ApiShapeTest extends QueueTestCase
     }
 
     #[Test]
-    public function verified_otp_preserves_the_applicant_contract_with_only_p1a_additions(): void
+    public function verified_otp_preserves_the_applicant_contract_with_only_implemented_additions(): void
     {
         $smsUrl = 'https://api.blessedtexts.com/api/sms/v1/sendsms';
         config(['services.blessedtexts.key' => 'test-key', 'services.blessedtexts.sender_id' => 'KOMIUT']);
@@ -211,6 +223,11 @@ final class ApiShapeTest extends QueueTestCase
             ->assertJsonPath('session', null)
             ->assertJsonPath('session_reason', null)
             ->assertJsonMissingPath('reason')
+            ->assertJsonPath('application.terms_accepted', false)
+            ->assertJsonPath('application.safety_gear', false)
+            ->assertJsonPath('application.terms_version', null)
+            ->assertJsonPath('application.terms_url', null)
+            ->assertJsonPath('application.accepted_terms_version', null)
             ->assertJsonPath('application.status', 'draft');
         $this->assertSnapshot('onboarding_verify', $response);
         $this->assertArrayHasKey('session_reason', $response->json());
@@ -219,6 +236,50 @@ final class ApiShapeTest extends QueueTestCase
         $this->withToken($response->json('token'))->getJson(self::API.'/application')->assertOk()
             ->assertJsonPath('application.id', $response->json('application.id'));
         Http::assertSentCount(1);
+    }
+
+    #[Test]
+    public function intro_acknowledgement_adds_only_its_implemented_timestamp_to_me(): void
+    {
+        $rider = $this->makeRider();
+        Sanctum::actingAs($rider->user);
+
+        $seen = $this->postJson(self::API.'/rider/intro/seen')->assertOk()
+            ->assertExactJson(['intro_seen_at' => now()->utc()->toIso8601String()]);
+        $this->assertSnapshot('intro_seen', $seen);
+        $me = $this->getJson(self::API.'/rider/me')->assertOk()
+            ->assertJsonPath('intro_seen_at', $seen->json('intro_seen_at'))
+            ->assertJsonMissingPath('rider.intro_seen_at');
+        $this->assertSnapshot('rider_me', $me);
+        Http::assertNothingSent();
+    }
+
+    #[Test]
+    public function the_application_contract_distinguishes_current_terms_from_historical_acceptance(): void
+    {
+        config(['boda.onboarding.declarations.brands.testing' => [
+            'required' => false,
+            'version' => 'test-v2',
+            'url' => 'https://terms.example.test/testing/test-v2',
+        ]]);
+        $application = app(Applications::class)->firstOrCreate('testing', '0798765432');
+        $application->forceFill([
+            'terms_accepted_at' => now()->subDay(),
+            'terms_version' => 'test-v1',
+            'safety_gear_declared_at' => now()->subDay(),
+        ])->save();
+        $this->withToken(app(ApplicantTokens::class)->mint($application)['token']);
+
+        $response = $this->getJson(self::API.'/application')->assertOk()
+            ->assertJsonPath('application.terms_accepted', true)
+            ->assertJsonPath('application.safety_gear', true)
+            ->assertJsonPath('application.terms_version', 'test-v2')
+            ->assertJsonPath('application.terms_url', 'https://terms.example.test/testing/test-v2')
+            ->assertJsonPath('application.accepted_terms_version', 'test-v1')
+            ->assertJsonMissingPath('application.terms_accepted_at')
+            ->assertJsonMissingPath('application.safety_gear_declared_at');
+        $this->assertSnapshot('onboarding_application', $response);
+        Http::assertNothingSent();
     }
 
     #[Test]

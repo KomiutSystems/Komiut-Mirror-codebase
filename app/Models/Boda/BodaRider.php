@@ -35,6 +35,7 @@ class BodaRider extends Model
         'class' => RideClass::class,
         'status' => RiderStatus::class,
         'approved_at' => 'datetime',
+        'intro_seen_at' => 'datetime',
         'approved_by' => 'integer',
         'rating_sum' => 'integer',
         'rating_count' => 'integer',

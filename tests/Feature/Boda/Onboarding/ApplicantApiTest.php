@@ -665,6 +665,10 @@ final class ApplicantApiTest extends QueueTestCase
     #[Test]
     public function no_response_ever_carries_an_image_url_a_path_or_the_id_number(): void
     {
+        $termsUrl = 'https://legal.example.test/rider/terms/v1';
+        config(['boda.onboarding.declarations.brands.testing' => [
+            'required' => false, 'version' => 'v1', 'url' => $termsUrl,
+        ]]);
         $application = $this->application();
         $application->forceFill([
             'national_id' => self::NATIONAL_ID,
@@ -687,6 +691,12 @@ final class ApplicantApiTest extends QueueTestCase
         $bodies[] = json_encode(array_diff_key($this->sendAndVerify()->assertOk()->json(), ['token' => 1]));
 
         foreach ($bodies as $body) {
+            // P1B adds one public legal URL. Keep the privacy prohibition for
+            // every other field, including all photo/path/identity metadata.
+            $payload = json_decode((string) $body, true, flags: JSON_THROW_ON_ERROR);
+            $this->assertSame($termsUrl, $payload['application']['terms_url']);
+            unset($payload['application']['terms_url']);
+            $body = json_encode($payload, JSON_THROW_ON_ERROR);
             foreach ([self::NATIONAL_ID, 'national_id', 'http', 'url', 'file_path', 'applications/', '.bin', 'Jane', 'DL-777', 'flags'] as $needle) {
                 $this->assertStringNotContainsString($needle, (string) $body);
             }

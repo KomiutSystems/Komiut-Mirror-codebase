@@ -16,6 +16,7 @@ use App\Services\Boda\RideView;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Validator;
 
 /**
@@ -77,7 +78,7 @@ class RiderController extends Controller
     {
         $rider = BodaRider::where('user_id', (int) auth()->id())->with('presence')->first();
         if ($rider === null) {
-            return response()->json(['rider' => null, 'balance' => 0.0, 'open_ride' => null, 'offer' => null, 'ready_to_ride' => false, 'missing' => []]);
+            return response()->json(['rider' => null, 'balance' => 0.0, 'open_ride' => null, 'offer' => null, 'ready_to_ride' => false, 'missing' => [], 'intro_seen_at' => null]);
         }
 
         $openId = $this->presence->openRideIdFor($rider);
@@ -91,7 +92,27 @@ class RiderController extends Controller
             'offer' => $offer !== null ? RideView::offer($offer) : null,
             'ready_to_ride' => $rider->readyToRide(),
             'missing' => $rider->missingForRide(),
+            'intro_seen_at' => $rider->intro_seen_at?->copy()->utc()->toIso8601String(),
         ]);
+    }
+
+    /** Record the caller's first intro acknowledgement, without changing rider eligibility. */
+    public function introSeen(): JsonResponse
+    {
+        $brand = Context::get('brand');
+        if (! is_string($brand) || $brand === '') {
+            return response()->json(['error' => 'You are not registered as a rider.', 'reason' => 'not_a_rider'], 403);
+        }
+
+        $query = BodaRider::where('user_id', (int) auth()->id())->where('brand', $brand);
+        // One conditional write also serializes simultaneous first acknowledgements.
+        (clone $query)->whereNull('intro_seen_at')->update(['intro_seen_at' => now()]);
+        $rider = $query->first();
+        if ($rider === null) {
+            return response()->json(['error' => 'You are not registered as a rider.', 'reason' => 'not_a_rider'], 403);
+        }
+
+        return response()->json(['intro_seen_at' => $rider->intro_seen_at?->copy()->utc()->toIso8601String()]);
     }
 
     /**
@@ -121,6 +142,9 @@ class RiderController extends Controller
                 'reason' => 'not_ready_to_ride',
                 'missing' => $rider->missingForRide(),
             ], 403);
+        }
+        if (config('boda.require_intro', false) && $rider->intro_seen_at === null) {
+            return response()->json(['error' => 'Read the rider introduction before going online.', 'reason' => 'intro_not_seen'], 403);
         }
 
         $v = Validator::make($request->all(), $this->positionRules());

@@ -11,11 +11,13 @@ use App\Models\Boda\BodaApplication;
 use App\Services\Boda\Onboarding\ApplicationFlags;
 use App\Services\Boda\Onboarding\Applications;
 use App\Services\Boda\Onboarding\ApplicationView;
+use App\Services\Boda\Onboarding\Declarations;
 use App\Services\Boda\Onboarding\PhotoRejected;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
 
 /**
  * @group Boda — rider onboarding
@@ -28,6 +30,7 @@ class ApplicationController extends Controller
     public function __construct(
         private readonly Applications $applications,
         private readonly ApplicationFlags $flags,
+        private readonly Declarations $declarations,
     ) {}
 
     /**
@@ -124,14 +127,20 @@ class ApplicationController extends Controller
      * Needs plate, colour, face, bike and id_front, none still to fix.
      * Send an Idempotency-Key to retry safely.
      *
+     * @bodyParam terms_accepted boolean Acceptance of the current rider terms. Example: true
+     * @bodyParam safety_gear boolean Declaration that the rider has the required safety gear. Example: true
+     *
+     * @response 422 {"error": "Accept the rider terms and declare your safety gear before submitting.", "reason": "declarations_required", "missing": ["terms_accepted", "safety_gear"]}
+     * @response 503 {"error": "Rider terms are unavailable. Try again later.", "reason": "terms_unavailable"}
      * @response 422 {"error": "Some things are still missing.", "reason": "incomplete", "missing": ["face", "id_front"]}
      * @response 422 {"error": "Your application is already with us.", "reason": "already_submitted"}
      */
     public function submit(Request $request): JsonResponse
     {
         $id = $this->application($request)->id;
+        $declarations = $request->only(['terms_accepted', 'safety_gear']);
 
-        $refused = DB::transaction(function () use ($id): ?JsonResponse {
+        $refused = DB::transaction(function () use ($id, $declarations): ?JsonResponse {
             $application = BodaApplication::whereKey($id)->lockForUpdate()->firstOrFail();
 
             if ($application->status === ApplicationStatus::UnderReview) {
@@ -139,6 +148,18 @@ class ApplicationController extends Controller
             }
             if (! $application->status->applicantEditable()) {
                 return $this->notEditable();
+            }
+            $validator = Validator::make($declarations, [
+                'terms_accepted' => 'sometimes|boolean',
+                'safety_gear' => 'sometimes|boolean',
+            ]);
+            if ($validator->fails()) {
+                return response()->json(['errors' => $validator->messages()], 400);
+            }
+            $values = array_map(static fn ($value): bool => (bool) $value, $validator->validated());
+            $refusal = $this->declarations->record($application, $values);
+            if ($refusal !== null) {
+                return $refusal->toResponse();
             }
             $missing = $this->applications->missingForSubmit($application);
             if ($missing !== []) {

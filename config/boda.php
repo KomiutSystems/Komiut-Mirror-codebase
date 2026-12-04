@@ -49,8 +49,29 @@ return [
 
     'currency' => 'KES',
 
+    // Enable only after the intro backfill and upgraded app adoption.
+    'require_intro' => (bool) env('BODA_REQUIRE_INTRO', false),
+
     // Rider onboarding: phone OTP, applicant tokens, KYC photos.
     'onboarding' => [
+        // No historical consent is inferred. Owners supply approved, versioned
+        // HTTPS terms URLs before capture and choose a separate enforcement cutover.
+        // There is no cross-brand fallback. A changed version does not re-consent
+        // existing applicants or overwrite their first recorded acceptance.
+        'declarations' => [
+            'brands' => [
+                'komiut' => [
+                    'required' => (bool) env('KOMIUT_BODA_REQUIRE_DECLARATIONS', false),
+                    'version' => env('KOMIUT_BODA_TERMS_VERSION'),
+                    'url' => env('KOMIUT_BODA_TERMS_URL'),
+                ],
+                'safiri' => [
+                    'required' => (bool) env('SAFIRI_BODA_REQUIRE_DECLARATIONS', false),
+                    'version' => env('SAFIRI_BODA_TERMS_VERSION'),
+                    'url' => env('SAFIRI_BODA_TERMS_URL'),
+                ],
+            ],
+        ],
         'otp_ttl_seconds' => (int) env('BODA_OTP_TTL_SECONDS', 300),
         'otp_max_attempts' => (int) env('BODA_OTP_MAX_ATTEMPTS', 5),
         'resend_cooldown_seconds' => (int) env('BODA_OTP_RESEND_COOLDOWN', 30),
