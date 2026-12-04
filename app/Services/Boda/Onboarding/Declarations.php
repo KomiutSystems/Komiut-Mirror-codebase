@@ -34,13 +34,15 @@ class Declarations
     {
         $policy = $this->policyFor($application->brand);
         $terms = ($values['terms_accepted'] ?? false) === true;
-        if (($policy['required'] || $terms) && $policy['version'] === null) {
+        if ($policy['required'] && $policy['version'] === null) {
             return OnboardingResult::refused(503, 'Rider terms are unavailable. Try again later.', 'terms_unavailable');
         }
 
         $changes = [];
         $now = now();
-        if ($terms && $application->terms_accepted_at === null) {
+        // Legacy clients already send this boolean. With enforcement off and
+        // no published policy, continue without inventing terms acceptance.
+        if ($terms && $policy['version'] !== null && $application->terms_accepted_at === null) {
             $changes['terms_accepted_at'] = $now;
             $changes['terms_version'] = $policy['version'];
         }

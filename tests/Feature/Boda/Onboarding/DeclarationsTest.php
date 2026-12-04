@@ -157,29 +157,45 @@ final class DeclarationsTest extends QueueTestCase
 
     #[Test]
     #[DataProvider('unavailablePolicies')]
-    public function missing_or_invalid_server_terms_refuse_explicit_acceptance_without_any_consent_writes(array $policy): void
+    public function invalid_terms_policy_preserves_compatibility_off_and_fails_closed_when_required(array $policy, bool $required): void
     {
+        $policy['required'] = $required;
         config(['boda.onboarding.declarations.brands.testing' => $policy]);
         [$application, $token] = $this->applicant(complete: true);
-        $this->submit($token, ['terms_accepted' => true, 'safety_gear' => true])->assertStatus(503)
-            ->assertExactJson(['error' => 'Rider terms are unavailable. Try again later.', 'reason' => 'terms_unavailable']);
-        $this->assertUnknown($application);
+        $response = $this->submit($token, ['terms_accepted' => true, 'safety_gear' => true]);
+        if ($required) {
+            $response->assertStatus(503)->assertExactJson(['error' => 'Rider terms are unavailable. Try again later.', 'reason' => 'terms_unavailable']);
+            $this->assertUnknown($application);
+        } else {
+            $response->assertOk()->assertJsonPath('application.terms_accepted', false)
+                ->assertJsonPath('application.accepted_terms_version', null)->assertJsonPath('application.safety_gear', true);
+            $this->assertNull($application->fresh()->terms_accepted_at);
+            $this->assertNull($application->fresh()->terms_version);
+            $this->assertSame(now()->toIso8601String(), $application->fresh()->safety_gear_declared_at->toIso8601String());
+        }
         $view = ApplicationView::forApplicant($application->fresh());
         $this->assertNull($view['terms_version']);
         $this->assertNull($view['terms_url']);
-        $this->assertSame(ApplicationStatus::Draft, $application->fresh()->status);
+        $this->assertSame($required ? ApplicationStatus::Draft : ApplicationStatus::UnderReview, $application->fresh()->status);
     }
 
     public static function unavailablePolicies(): array
     {
-        return [
-            'missing' => [[]],
-            'no version' => [['required' => false, 'url' => 'https://terms.example.test/v1']],
-            'no URL' => [['required' => false, 'version' => 'v1']],
-            'HTTP' => [['required' => false, 'version' => 'v1', 'url' => 'http://terms.example.test/v1']],
-            'bad URL' => [['required' => false, 'version' => 'v1', 'url' => 'not a URL']],
-            'long version' => [['required' => false, 'version' => str_repeat('v', 81), 'url' => 'https://terms.example.test/v1']],
+        $policies = [
+            'missing' => [],
+            'no version' => ['url' => 'https://terms.example.test/v1'],
+            'no URL' => ['version' => 'v1'],
+            'HTTP' => ['version' => 'v1', 'url' => 'http://terms.example.test/v1'],
+            'bad URL' => ['version' => 'v1', 'url' => 'not a URL'],
+            'long version' => ['version' => str_repeat('v', 81), 'url' => 'https://terms.example.test/v1'],
         ];
+        $cases = [];
+        foreach ($policies as $name => $policy) {
+            $cases[$name.' enforcement off'] = [$policy, false];
+            $cases[$name.' enforcement on'] = [$policy, true];
+        }
+
+        return $cases;
     }
 
     #[Test]
@@ -201,10 +217,41 @@ final class DeclarationsTest extends QueueTestCase
             'brands' => ['other' => ['required' => true, 'version' => 'other-v1', 'url' => 'https://other.example.test/terms']],
         ]]);
         [$application, $token] = $this->applicant(complete: true);
-        $this->submit($token, ['terms_accepted' => true])->assertStatus(503);
+        $this->submit($token, ['terms_accepted' => true])->assertOk()
+            ->assertJsonPath('application.terms_accepted', false)->assertJsonPath('application.terms_version', null)
+            ->assertJsonPath('application.terms_url', null);
         $this->assertUnknown($application);
-        $this->submit($token)->assertOk();
-        $this->assertUnknown($application);
+    }
+
+    #[Test]
+    public function unconfigured_optional_terms_do_not_mask_incomplete_photos_or_manufacture_acceptance(): void
+    {
+        [$application, $token] = $this->applicant();
+        $this->submit($token, ['terms_accepted' => true, 'safety_gear' => true])->assertStatus(422)
+            ->assertJsonPath('reason', 'incomplete')->assertJsonPath('missing', ['plate', 'colour', 'face', 'bike', 'id_front']);
+        $this->assertNull($application->fresh()->terms_accepted_at);
+        $this->assertNull($application->fresh()->terms_version);
+        $this->assertSame(now()->toIso8601String(), $application->fresh()->safety_gear_declared_at->toIso8601String());
+    }
+
+    #[Test]
+    public function removing_optional_policy_keeps_historical_terms_and_can_record_safety_later(): void
+    {
+        $this->policy(required: false);
+        [$application, $token] = $this->applicant();
+        $this->submit($token, ['terms_accepted' => true])->assertStatus(422)->assertJsonPath('reason', 'incomplete');
+        $first = $application->fresh()->terms_accepted_at->toIso8601String();
+        config(['boda.onboarding.declarations.brands' => []]);
+        $this->travel(60)->seconds();
+
+        $this->submit($token, ['terms_accepted' => true, 'safety_gear' => true])->assertStatus(422)->assertJsonPath('reason', 'incomplete');
+        $this->assertSame($first, $application->fresh()->terms_accepted_at->toIso8601String());
+        $this->assertSame('v1', $application->fresh()->terms_version);
+        $this->assertSame(now()->toIso8601String(), $application->fresh()->safety_gear_declared_at->toIso8601String());
+        $this->as($token)->getJson(self::BASE)->assertOk()
+            ->assertJsonPath('application.terms_accepted', true)->assertJsonPath('application.safety_gear', true)
+            ->assertJsonPath('application.accepted_terms_version', 'v1')
+            ->assertJsonPath('application.terms_version', null)->assertJsonPath('application.terms_url', null);
     }
 
     #[Test]
