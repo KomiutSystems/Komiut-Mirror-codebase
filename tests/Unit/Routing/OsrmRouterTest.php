@@ -6,9 +6,11 @@ namespace Tests\Unit\Routing;
 
 use App\Services\Routing\OsrmRouter;
 use App\Services\Routing\Point;
+use App\Services\Routing\Polyline;
 use App\Services\Routing\RoutingUnavailable;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
+use PHPUnit\Framework\AssertionFailedError;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Support\FakesOsrm;
@@ -41,7 +43,8 @@ final class OsrmRouterTest extends TestCase
 
             return str_contains($request->url(), '/36.825000,-1.286400;36.810800,-1.267600')
                 && $query['overview'] === 'full' && $query['geometries'] === 'polyline'
-                && $query['steps'] === 'false' && $query['alternatives'] === 'false';
+                && $query['steps'] === 'false' && $query['alternatives'] === 'false'
+                && $query['generate_hints'] === 'false';
         });
         Http::assertSentCount(1);
     }
@@ -49,25 +52,40 @@ final class OsrmRouterTest extends TestCase
     #[Test]
     public function null_cells_are_absent_and_source_ids_are_preserved(): void
     {
-        Http::fake(['*/table/*' => Http::response($this->osrmFixture('table_partial_null'))]);
-        $cells = (new OsrmRouter)->toOne([82 => new Point(-1.28, 36.82), 6 => new Point(-1.27, 36.81)], new Point(-1.2864, 36.825));
-
-        $this->assertSame([82], array_keys($cells));
-        $this->assertSame(1.3, $cells[82]->distanceKm);
-        $this->assertSame(177, $cells[82]->engineSeconds);
-        $this->assertSame(3, $cells[82]->snapM);
+        $body = $this->osrmFixture('table_partial_null');
+        $this->fakeOsrm(['*/table/*' => Http::response($body)]);
+        $sources = [];
+        $expectedIds = [];
+        foreach ($body['sources'] as $index => $source) {
+            $id = 82 + $index * 7;
+            $sources[$id] = new Point(-1.28, 36.82);
+            if ($body['distances'][$index][0] !== null && $body['durations'][$index][0] !== null) {
+                $expectedIds[] = $id;
+            }
+        }
+        $cells = (new OsrmRouter)->toOne($sources, new Point(-1.2864, 36.825));
+        $this->assertNotEmpty($cells);
+        $this->assertLessThan(count($sources), count($cells));
+        $this->assertSame($expectedIds, array_keys($cells));
+        foreach ($cells as $id => $cell) {
+            $index = (int) (($id - 82) / 7);
+            $this->assertSame($body['distances'][$index][0] / 1000, $cell->distanceKm);
+            $this->assertSame((int) round($body['durations'][$index][0]), $cell->engineSeconds);
+            $this->assertSame((int) ceil(max($body['sources'][$index]['distance'], $body['destinations'][0]['distance'])), $cell->snapM);
+        }
     }
 
     #[Test]
     public function tables_reserve_one_coordinate_for_the_destination_when_chunking(): void
     {
         config(['routing.table_max' => 3]);
-        Http::fake(function (Request $request) {
+        $this->fakeOsrm(function (Request $request) {
             parse_str((string) parse_url($request->url(), PHP_URL_QUERY), $query);
             $count = count(explode(';', $query['sources']));
             $this->assertLessThanOrEqual(2, $count);
             $this->assertSame((string) $count, $query['destinations']);
             $this->assertSame('distance,duration', $query['annotations']);
+            $this->assertSame('false', $query['generate_hints']);
             $body = $this->osrmFixture('table_ok');
             foreach (['sources', 'distances', 'durations'] as $field) {
                 $body[$field] = array_slice($body[$field], 0, $count);
@@ -87,10 +105,10 @@ final class OsrmRouterTest extends TestCase
     {
         $body = $this->osrmFixture('table_ok');
         $body['destinations'][0]['distance'] = 200.1;
-        Http::fake(['*/table/*' => Http::response($body)]);
+        $this->fakeOsrm(['*/table/*' => Http::response($body)]);
         $point = new Point(-1.28, 36.82);
         try {
-            (new OsrmRouter)->toOne([1 => $point, 2 => $point], $point);
+            (new OsrmRouter)->toOne(array_fill(0, count($body['sources']), $point), $point);
             $this->fail('Expected RoutingUnavailable.');
         } catch (RoutingUnavailable $e) {
             $this->assertFalse($e->infrastructure);
@@ -105,6 +123,15 @@ final class OsrmRouterTest extends TestCase
             'server error' => [503, [], true],
             'bad pin' => [400, ['code' => 'NoSegment'], false],
             'no route' => [200, ['code' => 'NoRoute'], false],
+            'no table' => [400, ['code' => 'NoTable'], false],
+            'no match' => [200, ['code' => 'NoMatch'], false],
+            'invalid query' => [400, ['code' => 'InvalidQuery'], true],
+            'invalid URL' => [400, ['code' => 'InvalidUrl'], true],
+            'too big' => [400, ['code' => 'TooBig'], true],
+            'invalid options' => [200, ['code' => 'InvalidOptions'], true],
+            'HTML 404' => [404, '<html>Not found</html>', true],
+            'JSON 429' => [429, ['code' => 'TooManyRequests'], true],
+            'method not allowed' => [405, [], true],
             'missing code' => [200, [], true],
             'malformed json' => [200, 'not json', true],
             'missing route' => [200, ['code' => 'Ok'], true],
@@ -115,12 +142,15 @@ final class OsrmRouterTest extends TestCase
     #[DataProvider('invalidResponses')]
     public function it_classifies_server_and_pin_failures(int $status, mixed $body, bool $infrastructure): void
     {
-        Http::fake(['*' => Http::response($body, $status)]);
+        $this->fakeOsrm(['*' => Http::response($body, $status)]);
         try {
             (new OsrmRouter)->route(new Point(-1.28, 36.82), new Point(-1.27, 36.81));
             $this->fail('Expected RoutingUnavailable.');
         } catch (RoutingUnavailable $e) {
             $this->assertSame($infrastructure, $e->infrastructure);
+            if (is_array($body) && isset($body['code']) && $body['code'] !== 'Ok') {
+                $this->assertSame($body['code'], $e->getMessage());
+            }
         }
         Http::assertSentCount(1);
     }
@@ -136,7 +166,6 @@ final class OsrmRouterTest extends TestCase
             'missing snap' => ['waypoints.0.distance', null],
             'negative snap' => ['waypoints.1.distance', -0.1],
             'broken geometry' => ['routes.0.geometry', '_p~iF'],
-            'empty geometry' => ['routes.0.geometry', ''],
         ];
     }
 
@@ -146,7 +175,7 @@ final class OsrmRouterTest extends TestCase
     {
         $body = $this->osrmFixture('route_ok');
         data_set($body, $path, $value);
-        Http::fake(['*' => Http::response($body)]);
+        $this->fakeOsrm(['*' => Http::response($body)]);
         try {
             (new OsrmRouter)->route(new Point(-1.28, 36.82), new Point(-1.27, 36.81));
             $this->fail('Expected RoutingUnavailable.');
@@ -174,11 +203,12 @@ final class OsrmRouterTest extends TestCase
     public function malformed_table_measurements_do_not_silently_become_zero(string $path, mixed $value): void
     {
         $body = $this->osrmFixture('table_ok');
+        $sourceCount = count($body['sources']);
         data_set($body, $path, $value);
-        Http::fake(['*' => Http::response($body)]);
+        $this->fakeOsrm(['*' => Http::response($body)]);
         $point = new Point(-1.28, 36.82);
         try {
-            (new OsrmRouter)->toOne([1 => $point, 2 => $point], $point);
+            (new OsrmRouter)->toOne(array_fill(0, $sourceCount, $point), $point);
             $this->fail('Expected RoutingUnavailable.');
         } catch (RoutingUnavailable $e) {
             $this->assertTrue($e->infrastructure);
@@ -188,10 +218,11 @@ final class OsrmRouterTest extends TestCase
     #[Test]
     public function empty_tables_and_deferred_matching_do_not_use_http(): void
     {
+        $this->fakeOsrm();
         $router = new OsrmRouter;
         $this->assertSame([], $router->toOne([], new Point(-1.28, 36.82)));
         $this->assertNull($router->matchDistanceKm([]));
-        Http::assertNothingSent();
+        $this->assertNoOsrmCall();
     }
 
     #[Test]
@@ -203,8 +234,85 @@ final class OsrmRouterTest extends TestCase
             $this->fail('Expected RoutingUnavailable.');
         } catch (RoutingUnavailable $e) {
             $this->assertTrue($e->infrastructure);
-            $this->assertSame('Routing request failed.', $e->getMessage());
+            $this->assertSame('ConnectionError', $e->getMessage());
         }
+        $this->assertSame(1, $this->osrmConnectionAttempts);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function services(): array
+    {
+        return ['route' => ['route'], 'table' => ['table']];
+    }
+
+    #[Test]
+    #[DataProvider('services')]
+    public function requests_apply_both_configured_timeouts(string $service): void
+    {
+        config(['routing.connect_timeout' => 0.2, 'routing.timeout' => 0.5]);
+        $seen = [];
+        $body = $service === 'route' ? $this->osrmRouteBody() : $this->osrmTableBody([1 => 1.2]);
+        $this->fakeOsrm(function (Request $request, array $options) use (&$seen, $body) {
+            $seen = $options;
+
+            return Http::response($body);
+        });
+        $router = new OsrmRouter;
+        $point = new Point(-1.28, 36.82);
+        if ($service === 'route') {
+            $router->route($point, new Point(-1.27, 36.81));
+        } else {
+            $router->toOne([1 => $point], new Point(-1.27, 36.81));
+        }
+        $this->assertSame(0.5, $seen['timeout']);
+        $this->assertSame(0.2, $seen['connect_timeout']);
         Http::assertSentCount(1);
+    }
+
+    /** @return array<string, array{int}> */
+    public static function shortGeometries(): array
+    {
+        return ['empty' => [0], 'one point' => [1]];
+    }
+
+    #[Test]
+    #[DataProvider('shortGeometries')]
+    public function identical_points_with_short_geometry_remain_valid_road_routes(int $count): void
+    {
+        $point = new Point(-1.2864, 36.825);
+        $body = $this->osrmRouteBody(0, 0, 0);
+        $body['routes'][0]['geometry'] = Polyline::encode(array_fill(0, $count, $point));
+        $this->fakeOsrm(['*/route/*' => Http::response($body)]);
+        $route = (new OsrmRouter)->route($point, $point, true);
+        $this->assertSame('road', $route->source);
+        $this->assertSame(0.0, $route->distanceKm);
+        $this->assertSame(0, $route->engineSeconds);
+        $this->assertEquals([$point, $point], Polyline::decode($route->polyline));
+    }
+
+    #[Test]
+    public function a_malformed_error_code_cannot_copy_coordinates_into_an_exception(): void
+    {
+        $this->fakeOsrm(['*' => Http::response(['code' => 'http://osrm/36.825,-1.2864'], 400)]);
+        $this->expectException(RoutingUnavailable::class);
+        $this->expectExceptionMessage('MalformedResponse');
+        (new OsrmRouter)->route(new Point(-1.28, 36.82), new Point(-1.27, 36.81));
+    }
+
+    #[Test]
+    public function a_no_call_assertion_requires_a_recording_fake(): void
+    {
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('requires an active recording HTTP fake');
+        $this->assertNoOsrmCall();
+    }
+
+    #[Test]
+    public function a_second_fake_cannot_silently_append_a_shadowed_stub(): void
+    {
+        $this->fakeOsrmNoSegment();
+        $this->expectException(AssertionFailedError::class);
+        $this->expectExceptionMessage('Register exactly one HTTP fake');
+        $this->fakeOsrm5xx();
     }
 }

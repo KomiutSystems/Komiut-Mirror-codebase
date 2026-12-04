@@ -31,7 +31,7 @@ final class ResilientRouter implements Router
             $value = $this->state->cachedRoute($key);
             $cached = $value === null ? null : new RouteResult(...$value);
             if ($cached instanceof RouteResult && $cached->source === 'road' && $this->snapAllowed($cached->snapM)) {
-                $this->state->count('route', 'road');
+                $this->state->record('route', ['road' => 1]);
 
                 return $this->present($cached, $from, $to, $withGeometry);
             }
@@ -45,20 +45,19 @@ final class ResilientRouter implements Router
 
         try {
             $route = $this->osrm->route($from, $to, true);
-            $this->state->success();
         } catch (\Throwable $error) {
-            return $this->fallback($from, $to, $this->failed($error));
+            return $this->fallback($from, $to, $this->failed($error), $this->healthyResponse($error));
         }
 
         if (! $this->snapAllowed($route->snapM)) {
-            return $this->fallback($from, $to, 'snap_rejected');
+            return $this->fallback($from, $to, 'snap_rejected', true);
         }
 
         try {
             $this->state->cacheRoute($key, get_object_vars($route));
         } catch (\Throwable) {
         }
-        $this->state->count('route', 'road');
+        $this->state->record('route', ['road' => 1], true);
 
         return $this->present($route, $from, $to, $withGeometry);
     }
@@ -75,38 +74,47 @@ final class ResilientRouter implements Router
             return $this->estimate->toOne($sources, $to);
         }
         if (! $this->inside($to)) {
-            $this->state->count('table', 'out_of_bbox');
+            $this->state->record('table', ['out_of_bbox' => count($sources)]);
 
             return [];
         }
 
         $valid = array_filter($sources, fn (Point $point): bool => $this->inside($point));
+        $outcomes = count($valid) < count($sources) ? ['out_of_bbox' => count($sources) - count($valid)] : [];
         if ($valid === []) {
-            $this->state->count('table', 'out_of_bbox');
+            $this->state->record('table', $outcomes);
 
             return [];
         }
         if (! $this->state->acquire()) {
-            $this->state->count('table', 'estimate');
+            $this->state->record('table', $outcomes + ['estimate' => count($valid)]);
 
             return $this->estimate->toOne($valid, $to);
         }
 
         try {
             $cells = $this->osrm->toOne($valid, $to);
-            $this->state->success();
         } catch (\Throwable $error) {
-            $this->state->count('table', $this->failed($error));
+            $outcomes[$this->failed($error)] = count($valid);
+            $this->state->record('table', $outcomes, $this->healthyResponse($error));
 
-            if ($error instanceof RoutingUnavailable && ! $error->infrastructure) {
+            if ($error instanceof RoutingUnavailable && $error->outcome === 'snap_rejected') {
                 return [];
             }
 
             return $this->estimate->toOne($valid, $to);
         }
 
-        $accepted = array_filter($cells, fn (TableCell $cell): bool => $this->snapAllowed($cell->snapM));
-        $this->state->count('table', count($accepted) < count($cells) ? 'snap_rejected' : ($accepted === [] ? 'no_route' : 'road'));
+        $accepted = [];
+        foreach (array_keys($valid) as $id) {
+            $cell = $cells[$id] ?? null;
+            $outcome = $cell === null ? 'no_route' : ($this->snapAllowed($cell->snapM) ? 'road' : 'snap_rejected');
+            $outcomes[$outcome] = ($outcomes[$outcome] ?? 0) + 1;
+            if ($outcome === 'road') {
+                $accepted[$id] = $cell;
+            }
+        }
+        $this->state->record('table', $outcomes, true);
 
         return $accepted;
     }
@@ -117,9 +125,9 @@ final class ResilientRouter implements Router
         return null;
     }
 
-    private function fallback(Point $from, Point $to, string $outcome = 'estimate'): RouteResult
+    private function fallback(Point $from, Point $to, string $outcome = 'estimate', bool $success = false): RouteResult
     {
-        $this->state->count('route', $outcome);
+        $this->state->record('route', [$outcome => 1], $success);
 
         return $this->estimate->route($from, $to);
     }
@@ -127,21 +135,25 @@ final class ResilientRouter implements Router
     private function failed(\Throwable $error): string
     {
         if ($error instanceof RoutingUnavailable && ! $error->infrastructure) {
-            $this->state->success();
-
             return $error->outcome;
         }
 
         $this->state->failure();
         try {
             if (Cache::store('file')->add('routing-degraded', true, 60)) {
-                // Exception messages can contain GPS coordinates in the request URL.
-                Log::warning('routing.degraded', ['error' => $error::class]);
+                $code = $error instanceof RoutingUnavailable && preg_match('/^[A-Za-z][A-Za-z0-9_]{0,63}$/D', $error->getMessage()) === 1
+                    ? $error->getMessage() : 'UnexpectedError';
+                Log::warning('routing.degraded', ['error' => $error::class, 'code' => $code]);
             }
         } catch (\Throwable) {
         }
 
         return 'error';
+    }
+
+    private function healthyResponse(\Throwable $error): bool
+    {
+        return $error instanceof RoutingUnavailable && ! $error->infrastructure;
     }
 
     private function inside(Point $point): bool

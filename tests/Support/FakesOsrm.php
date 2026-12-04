@@ -9,55 +9,88 @@ use Illuminate\Support\Facades\Http;
 
 trait FakesOsrm
 {
+    private int $osrmConnectionAttempts = 0;
+
+    /** @param callable|array<string, mixed>|null $callback */
+    protected function fakeOsrm(callable|array|null $callback = null): void
+    {
+        $this->assertFalse($this->osrmRecording(), 'Register exactly one HTTP fake in each OSRM test.');
+        Http::preventStrayRequests();
+        Http::fake($callback);
+    }
+
     protected function fakeOsrmRoute(float $km = 4.56789, int $engineSeconds = 9876, int $snapM = 5): void
     {
-        Http::preventStrayRequests();
+        $this->fakeOsrm(['*/route/v1/driving/*' => Http::response($this->osrmRouteBody($km, $engineSeconds, $snapM))]);
+    }
+
+    /** @return array<string, mixed> */
+    protected function osrmRouteBody(float $km = 4.56789, int $engineSeconds = 9876, int $snapM = 5): array
+    {
         $body = $this->osrmFixture('route_ok');
         $body['routes'][0]['distance'] = $km * 1000;
         $body['routes'][0]['duration'] = $engineSeconds;
         $body['waypoints'][0]['distance'] = $snapM;
         $body['waypoints'][1]['distance'] = $snapM;
-        Http::fake(['*/route/v1/driving/*' => Http::response($body)]);
+
+        return $body;
     }
 
     /** @param  array<int, float|null>  $kilometres */
-    protected function fakeOsrmTable(array $kilometres): void
+    protected function fakeOsrmTable(array $kilometres, array $snaps = [], int $destinationSnap = 2): void
     {
-        Http::preventStrayRequests();
+        $this->fakeOsrm(['*/table/v1/driving/*' => Http::response($this->osrmTableBody($kilometres, $snaps, $destinationSnap))]);
+    }
+
+    /**
+     * @param  array<int, float|null>  $kilometres
+     * @param  array<int, int>  $snaps
+     * @return array<string, mixed>
+     */
+    protected function osrmTableBody(array $kilometres, array $snaps = [], int $destinationSnap = 2): array
+    {
         $body = $this->osrmFixture('table_ok');
         $body['sources'] = [];
         $body['distances'] = [];
         $body['durations'] = [];
-        foreach ($kilometres as $km) {
-            $body['sources'][] = ['distance' => 3, 'name' => '', 'location' => [36.82, -1.28]];
+        $body['destinations'] = [['distance' => $destinationSnap, 'name' => '', 'location' => [36.825, -1.2864]]];
+        foreach ($kilometres as $id => $km) {
+            $body['sources'][] = ['distance' => $snaps[$id] ?? 3, 'name' => '', 'location' => [36.82, -1.28]];
             $body['distances'][] = [$km === null ? null : $km * 1000];
             $body['durations'][] = [$km === null ? null : (int) round($km / 22 * 3600)];
         }
-        Http::fake(['*/table/v1/driving/*' => Http::response($body)]);
+
+        return $body;
     }
 
     protected function fakeOsrmDown(): void
     {
-        Http::preventStrayRequests();
-        Http::fake(['*/v1/driving/*' => Http::failedConnection()]);
+        $this->fakeOsrm(function () {
+            $this->osrmConnectionAttempts++;
+
+            return Http::failedConnection();
+        });
     }
 
     protected function fakeOsrm5xx(): void
     {
-        Http::preventStrayRequests();
-        Http::fake(['*/v1/driving/*' => Http::response([], 503)]);
+        $this->fakeOsrm(['*/v1/driving/*' => Http::response([], 503)]);
     }
 
     protected function fakeOsrmNoSegment(): void
     {
-        Http::preventStrayRequests();
-        Http::fake(['*/v1/driving/*' => Http::response($this->osrmFixture('error_nosegment'), 400)]);
+        $this->fakeOsrm(['*/v1/driving/*' => Http::response($this->osrmFixture('error_nosegment'), 400)]);
     }
 
     protected function assertNoOsrmCall(): void
     {
-        Http::preventStrayRequests();
+        $this->assertTrue($this->osrmRecording(), 'assertNoOsrmCall requires an active recording HTTP fake.');
         Http::assertNotSent(fn (Request $request): bool => str_contains($request->url(), '/v1/driving/'));
+    }
+
+    private function osrmRecording(): bool
+    {
+        return (bool) (new \ReflectionProperty(Http::getFacadeRoot(), 'recording'))->getValue(Http::getFacadeRoot());
     }
 
     /** @return array<string, mixed> */
