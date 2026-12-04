@@ -21,12 +21,15 @@ use Tests\Feature\Queues\QueueTestCase;
 
 final class RoutingStateRedisTest extends QueueTestCase
 {
+    private string $cacheDirectory;
+
     protected function setUp(): void
     {
         if (RedisPresenceTest::redisHost() === null) {
             $this->markTestSkipped('BODA_TEST_REDIS_HOST is not set.');
         }
         parent::setUp();
+        $this->cacheDirectory = sys_get_temp_dir().DIRECTORY_SEPARATOR.'routing-redis-'.bin2hex(random_bytes(8));
         RedisPresenceTest::useTestRedis($this);
         Redis::connection('boda')->flushdb();
         config([
@@ -34,8 +37,8 @@ final class RoutingStateRedisTest extends QueueTestCase
             'routing.state' => 'redis',
             'routing.driver' => 'osrm',
             'routing.url' => 'http://osrm.test',
-            'cache.stores.file.path' => storage_path('framework/cache/routing-redis-'.getmypid()),
-            'cache.stores.file.lock_path' => storage_path('framework/cache/routing-redis-'.getmypid()),
+            'cache.stores.file.path' => $this->cacheDirectory,
+            'cache.stores.file.lock_path' => $this->cacheDirectory,
         ]);
         Cache::purge('file');
         Cache::store('file')->flush();
@@ -51,6 +54,9 @@ final class RoutingStateRedisTest extends QueueTestCase
     {
         if (isset($this->app)) {
             Cache::store('file')->flush();
+            if (isset($this->cacheDirectory) && is_dir($this->cacheDirectory)) {
+                rmdir($this->cacheDirectory);
+            }
         }
         parent::tearDown();
     }
@@ -154,7 +160,15 @@ final class RoutingStateRedisTest extends QueueTestCase
         }
         Http::assertSentCount(3);
         $this->travel(31)->seconds();
-        $this->assertSame('road', $router->toOne([1 => $from, 2 => new Point(-1.27, 36.81)], $to)[1]->source);
+        $sources = [];
+        foreach ($body['sources'] as $index => $source) {
+            $sources[$index + 1] = new Point($source['location'][1], $source['location'][0]);
+        }
+        $cells = $router->toOne($sources, $to);
+        $this->assertSame(array_keys($sources), array_keys($cells));
+        foreach ($cells as $cell) {
+            $this->assertSame('road', $cell->source);
+        }
         Http::assertSentCount(4);
         $this->assertNull($this->raw('GET', 'routing:breaker:open'));
     }
@@ -265,7 +279,8 @@ final class RoutingStateRedisTest extends QueueTestCase
             $this->assertNotSame($connection, Redis::connection('boda_fast'));
         }
         $this->assertNotSame((string) $id, (string) $this->raw('CLIENT', 'ID'));
-        $this->assertSame('PONG', $this->raw('PING'));
+        $this->raw('SET', 'routing:reconnected', 'value', 'EX', 30);
+        $this->assertSame('value', $this->raw('GET', 'routing:reconnected'));
     }
 
     #[Test]
@@ -309,14 +324,21 @@ final class RoutingStateRedisTest extends QueueTestCase
             config(['database.redis.boda_fast.host' => '127.0.0.1', 'database.redis.boda_fast.port' => (int) substr(strrchr($address, ':'), 1)]);
             app()->forgetInstance('redis');
             Redis::clearResolvedInstances();
-            Http::fake(function (): never {
+            $httpStart = $httpEnd = 0;
+            Http::fake(function () use (&$httpStart, &$httpEnd): never {
+                $httpStart = hrtime(true);
                 usleep(500000);
+                $httpEnd = hrtime(true);
                 throw new ConnectionException('Simulated OSRM timeout.');
             });
             $start = hrtime(true);
-            $result = app(Router::class)->route(new Point(-1.2864, 36.825), new Point(-1.2676, 36.8108));
-            $elapsed = (hrtime(true) - $start) / 1e9;
+            $router = app(Router::class);
+            $resolved = hrtime(true);
+            $result = $router->route(new Point(-1.2864, 36.825), new Point(-1.2676, 36.8108));
+            $finished = hrtime(true);
+            $elapsed = ($finished - $start) / 1e9;
             fwrite(STDERR, sprintf("\nBlack-hole Redis + simulated 500ms OSRM timeout: %.3f s\n", $elapsed));
+            fwrite(STDERR, sprintf("Resolution %.3f s; before HTTP %.3f s; after HTTP %.3f s\n", ($resolved - $start) / 1e9, ($httpStart - $resolved) / 1e9, ($finished - $httpEnd) / 1e9));
             $this->assertSame('estimate', $result->source);
             $this->assertLessThan(0.8, $elapsed);
             $this->assertSame('accepted', trim((string) fgets($pipes[1])));
