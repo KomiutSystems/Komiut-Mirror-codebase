@@ -9,6 +9,24 @@ declare(strict_types=1);
  */
 return [
 
+    'boda' => [
+        'offer' => [
+            'title' => 'KSh :fare · :pickup · :pickup_distance m',
+            'title_no_address' => 'KSh :fare · mita :pickup_distance hadi abiria',
+            'body' => 'Kwenda :dropoff · :distance km',
+            'body_no_address' => 'Umbali wa safari: :distance km',
+        ],
+        'cancelled' => [
+            'title' => 'Safari imeghairiwa',
+            'passenger' => 'Abiria ameghairi safari.',
+            'system' => 'Safari imeghairiwa.',
+        ],
+        'closed_by_support' => [
+            'title' => 'Safari imefungwa na usaidizi',
+            'body' => 'Safari yako imewekwa kuwa imekamilika na kamisheni yake imerekodiwa.',
+        ],
+    ],
+
     'owner_statement' => [
         'title' => ':day: KES :net imebaki',
         'body' => 'Magari :buses · safari :trips · makusanyo KES :collected, matumizi KES :expenses',

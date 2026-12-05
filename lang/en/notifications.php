@@ -8,6 +8,24 @@ declare(strict_types=1);
  */
 return [
 
+    'boda' => [
+        'offer' => [
+            'title' => 'KSh :fare · :pickup · :pickup_distance m',
+            'title_no_address' => 'KSh :fare · :pickup_distance m to pickup',
+            'body' => 'To :dropoff · :distance km',
+            'body_no_address' => 'Trip distance: :distance km',
+        ],
+        'cancelled' => [
+            'title' => 'Ride cancelled',
+            'passenger' => 'The passenger cancelled the ride.',
+            'system' => 'The ride was cancelled.',
+        ],
+        'closed_by_support' => [
+            'title' => 'Ride closed by support',
+            'body' => 'Your ride was marked complete and its commission recorded.',
+        ],
+    ],
+
     'owner_statement' => [
         'title' => ':day: KES :net left',
         'body' => ':buses buses · :trips trips · KES :collected collected, KES :expenses expenses',

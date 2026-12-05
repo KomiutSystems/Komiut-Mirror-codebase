@@ -16,7 +16,10 @@ use App\Models\Boda\BodaRide;
 use App\Models\Boda\BodaRideOffer;
 use App\Models\Boda\BodaRider;
 use App\Models\User;
+use App\Services\Notifications\DeliveryCondition;
 use App\Services\Notifications\NotificationService;
+use App\Services\Notifications\PushPayload;
+use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\Context;
@@ -404,7 +407,7 @@ final class Dispatcher
         $this->presence->rideReleased($fresh->rider_id !== null ? (int) $fresh->rider_id : null, (int) $fresh->id);
         $this->changed((int) $fresh->id, RideStatus::Cancelled);
         if ($fresh->rider_id !== null) {
-            $this->notify($this->riderUserId((int) $fresh->rider_id), 'Ride cancelled', 'The passenger cancelled the ride.', (int) $fresh->id);
+            $this->notifyCancellation($fresh, 'The passenger cancelled the ride.', 'passenger');
         }
 
         return DispatchResult::ok(['ride' => RideView::forPassenger($fresh)], 200, $fresh);
@@ -531,7 +534,7 @@ final class Dispatcher
         $this->changed((int) $fresh->id, RideStatus::Cancelled);
         $this->notify((int) $fresh->passenger_id, 'Ride cancelled', 'Your ride was cancelled.', (int) $fresh->id);
         if ($fresh->rider_id !== null) {
-            $this->notify($this->riderUserId((int) $fresh->rider_id), 'Ride cancelled', 'The ride was cancelled.', (int) $fresh->id);
+            $this->notifyCancellation($fresh, 'The ride was cancelled.', 'system');
         }
 
         return DispatchResult::ok(['ride' => RideView::forPassenger($fresh)], 200, $fresh);
@@ -564,7 +567,15 @@ final class Dispatcher
         $this->presence->rideReleased((int) $fresh->rider_id, (int) $fresh->id);
         $this->changed((int) $fresh->id, RideStatus::Completed);
         $this->notify((int) $fresh->passenger_id, 'Ride complete', 'Your ride has been marked complete.', (int) $fresh->id);
-        $this->notify($this->riderUserId((int) $fresh->rider_id), 'Ride closed by support', 'Your ride was marked complete and its commission recorded.', (int) $fresh->id);
+        $this->notify(
+            $this->riderUserId((int) $fresh->rider_id),
+            'Ride closed by support',
+            'Your ride was marked complete and its commission recorded.',
+            (int) $fresh->id,
+            push: new PushPayload(type: 'ride', data: ['referenceId' => (string) $fresh->id], audience: 'rider'),
+            titleKey: 'notifications.boda.closed_by_support.title',
+            messageKey: 'notifications.boda.closed_by_support.body',
+        );
 
         return DispatchResult::ok(['ride' => RideView::forPassenger($fresh)], 200, $fresh);
     }
@@ -803,20 +814,69 @@ final class Dispatcher
         }
 
         $ride = $offer->ride;
+        $deadline = CarbonImmutable::instance($offer->expires_at);
         $this->notify(
             $riderUserId,
             'New ride request',
             'Pickup '.($ride?->pickup_address ?: 'nearby').' - KES '.number_format((float) ($ride?->fare ?? 0)).' cash.',
             (int) $offer->ride_id,
             ['fcm'],
+            push: new PushPayload(
+                type: 'ride_offer',
+                data: [
+                    'referenceId' => (string) $offer->ride_id,
+                    'offerId' => (string) $offer->id,
+                    'expiresAt' => $deadline->utc()->toIso8601String(),
+                ],
+                audience: 'rider',
+                dataOnly: true,
+                urgent: true,
+                expiresAt: $deadline,
+                condition: new DeliveryCondition('offer', (string) $offer->brand, (int) $offer->ride_id, (int) $offer->rider_id, (int) $offer->id, $deadline),
+                collapseKey: 'boda_offer_'.$offer->id,
+                notificationTag: 'boda_offer_'.$offer->id,
+                dedupeKey: 'boda_offer_'.$offer->id,
+            ),
+            titleKey: 'notifications.boda.offer.'.($ride?->pickup_address ? 'title' : 'title_no_address'),
+            messageKey: 'notifications.boda.offer.'.($ride?->dropoff_address ? 'body' : 'body_no_address'),
+            params: [
+                'fare' => number_format((float) ($ride?->fare ?? 0)),
+                'pickup' => (string) $ride?->pickup_address,
+                'dropoff' => (string) $ride?->dropoff_address,
+                'pickup_distance' => number_format(max(0, (float) $offer->distance_km) * 1000),
+                'distance' => number_format((float) ($ride?->distance_km ?? 0), 1),
+            ],
         );
 
         try {
-            $seconds = $this->tariffs->for((string) $ride?->brand, $ride?->class ?? RideClass::Boda)['offer_seconds'];
-            AdvanceBodaDispatch::dispatch((int) $offer->ride_id)->delay(now()->addSeconds($seconds + 1));
+            AdvanceBodaDispatch::dispatch((int) $offer->ride_id)->delay($deadline->addSecond())->afterCommit();
         } catch (\Throwable $e) {
             report($e);
         }
+    }
+
+    private function notifyCancellation(BodaRide $ride, string $message, string $cause): void
+    {
+        $deadline = CarbonImmutable::instance($ride->cancelled_at ?? now())->addMinutes(5);
+        $this->notify(
+            $this->riderUserId((int) $ride->rider_id),
+            'Ride cancelled',
+            $message,
+            (int) $ride->id,
+            push: new PushPayload(
+                type: 'ride_cancelled',
+                data: ['referenceId' => (string) $ride->id],
+                audience: 'rider',
+                urgent: true,
+                expiresAt: $deadline,
+                condition: new DeliveryCondition('cancelled', (string) $ride->brand, (int) $ride->id, (int) $ride->rider_id, null, $deadline),
+                collapseKey: 'boda_cancelled_'.$ride->id,
+                notificationTag: 'boda_cancelled_'.$ride->id,
+                dedupeKey: 'boda_cancelled_'.$ride->id,
+            ),
+            titleKey: 'notifications.boda.cancelled.title',
+            messageKey: 'notifications.boda.cancelled.'.$cause,
+        );
     }
 
     private function changed(int $rideId, RideStatus $status): void
@@ -829,8 +889,17 @@ final class Dispatcher
     }
 
     /** @param  array<int, string>  $channels */
-    private function notify(?int $userId, string $title, string $message, int $rideId, array $channels = ['database', 'broadcast', 'fcm']): void
-    {
+    private function notify(
+        ?int $userId,
+        string $title,
+        string $message,
+        int $rideId,
+        array $channels = ['database', 'broadcast', 'fcm'],
+        ?PushPayload $push = null,
+        ?string $titleKey = null,
+        ?string $messageKey = null,
+        array $params = [],
+    ): void {
         if ($userId === null) {
             return;
         }
@@ -838,7 +907,13 @@ final class Dispatcher
         try {
             $user = User::find($userId);
             if ($user !== null) {
-                $this->notifications->dispatch($user, NotificationType::Ride, $title, $message, (string) $rideId, null, $channels);
+                $this->notifications->dispatch(
+                    $user, NotificationType::Ride, $title, $message, (string) $rideId, null, $channels,
+                    titleKey: $titleKey,
+                    messageKey: $messageKey,
+                    params: $params,
+                    push: $push ?? new PushPayload(type: 'ride', data: ['referenceId' => (string) $rideId], audience: 'passenger'),
+                );
             }
         } catch (\Throwable $e) {
             report($e);
