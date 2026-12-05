@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Boda;
 
+use App\Enums\Boda\OfferStatus;
 use App\Enums\Boda\RideStatus;
 use App\Models\Boda\BodaRide;
 use App\Models\Boda\BodaRideOffer;
@@ -71,6 +72,23 @@ final class RideView
             'expires_at' => self::time($offer->expires_at),
             'seconds_left' => max(0, (int) now()->diffInSeconds($offer->expires_at, false)),
         ];
+    }
+
+    /** Late taps can show expiry before the sweep, without mutating the offer or dispatch. */
+    public static function historicalOffer(BodaRideOffer $offer): array
+    {
+        $view = self::offer($offer);
+        $pending = $offer->status === OfferStatus::Pending;
+        if ($pending && $offer->expires_at->lt(now())) {
+            $view['status'] = OfferStatus::Expired->value;
+        }
+        if (! $pending || $view['status'] === OfferStatus::Expired->value) {
+            $view['seconds_left'] = 0;
+        }
+        $view['offered_at'] = $offer->offered_at?->copy()->utc()->toIso8601String();
+        $view['expires_at'] = $offer->expires_at?->copy()->utc()->toIso8601String();
+
+        return $view;
     }
 
     /**

@@ -24,6 +24,7 @@ Route::post('boda/rider/location', [RiderController::class, 'location'])
 Route::get('boda/rider/earnings', [RiderController::class, 'earnings'])->middleware('auth:sanctum');
 
 Route::get('boda/rider/offer', [RiderRidesController::class, 'offer'])->middleware('auth:sanctum');
+Route::get('boda/rider/offers/{offer}', [RiderRidesController::class, 'showOffer'])->middleware('auth:sanctum')->whereNumber('offer');
 Route::post('boda/rider/offers/{offer}/accept', [RiderRidesController::class, 'accept'])->middleware($bodaWrite)->whereNumber('offer');
 Route::post('boda/rider/offers/{offer}/decline', [RiderRidesController::class, 'decline'])->middleware($bodaWrite)->whereNumber('offer');
 

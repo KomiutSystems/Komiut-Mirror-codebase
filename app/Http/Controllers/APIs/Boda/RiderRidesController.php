@@ -16,6 +16,7 @@ use App\Services\Boda\Ratings;
 use App\Services\Boda\RideView;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Validator;
 
 /**
@@ -58,6 +59,27 @@ class RiderRidesController extends Controller
         $offer = $this->dispatcher->currentOfferFor($rider);
 
         return response()->json(['offer' => $offer !== null ? RideView::offer($offer) : null]);
+    }
+
+    /** An owned historical offer; reading never heals dispatch or reveals passenger identity. */
+    public function showOffer(string $offer): JsonResponse
+    {
+        $id = ltrim($offer, '0');
+        $maximum = (string) PHP_INT_MAX;
+        $brand = Context::get('brand');
+        if ($id === '' || ! ctype_digit($id) || strlen($id) > strlen($maximum)
+            || (strlen($id) === strlen($maximum) && strcmp($id, $maximum) > 0)
+            || ! is_string($brand) || $brand === '') {
+            return $this->offerNotFound();
+        }
+
+        $row = BodaRideOffer::whereKey((int) $id)->where('brand', $brand)
+            ->whereHas('rider', fn ($query) => $query->where('user_id', (int) auth()->id())->where('brand', $brand))
+            ->whereHas('ride', fn ($query) => $query->where('brand', $brand))
+            ->with('ride')->first();
+
+        return $row === null ? $this->offerNotFound()
+            : response()->json(['offer' => RideView::historicalOffer($row)]);
     }
 
     /**
