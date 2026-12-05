@@ -9,6 +9,7 @@ use Carbon\CarbonImmutable;
 use Closure;
 use Google\Client as GoogleClient;
 use GuzzleHttp\Client as HttpClient;
+use GuzzleHttp\ClientInterface;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Http;
@@ -166,6 +167,16 @@ class FcmSender
         return $this->accessToken($credentials, $timeout);
     }
 
+    protected function typedAuthHttpClient(int $timeout): ClientInterface
+    {
+        return new HttpClient(['timeout' => $timeout, 'connect_timeout' => min(1, $timeout)]);
+    }
+
+    protected function typedGoogleClient(): GoogleClient
+    {
+        return new GoogleClient;
+    }
+
     /**
      * Firebase says this device is gone: the app was uninstalled, its data
      * cleared, or the token rotated. Only that answer -- 404 / UNREGISTERED.
@@ -215,13 +226,15 @@ class FcmSender
     {
         try {
             return Cache::remember(FirebaseCredentials::cacheKey($credentials), now()->addMinutes(55), function () use ($credentials, $timeout) {
-                $client = new GoogleClient;
-                if ($timeout !== null) {
-                    $client->setHttpClient(new HttpClient(['timeout' => $timeout, 'connect_timeout' => min(1, $timeout)]));
-                }
+                $client = $timeout === null ? new GoogleClient : $this->typedGoogleClient();
                 $client->setAuthConfig($credentials);
                 $client->addScope('https://www.googleapis.com/auth/firebase.messaging');
-                $client->refreshTokenWithAssertion();
+                if ($timeout === null) {
+                    $client->refreshTokenWithAssertion();
+                } else {
+                    // The assertion refresh alias ignores setHttpClient; pass the bounded client explicitly.
+                    $client->fetchAccessTokenWithAssertion($this->typedAuthHttpClient($timeout));
+                }
 
                 return $client->getAccessToken()['access_token'] ?? null;
             });
