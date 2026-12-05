@@ -81,7 +81,7 @@ final class OfferWindowProposalTest extends QueueTestCase
         $proposal = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
         $this->assertFalse($proposal['applied']);
         $this->assertEquals(9, $proposal['proposed']['commission_percent']);
-        $this->assertEquals(150, $proposal['proposed']['commission_daily_cap']);
+        $this->assertEquals(200, $proposal['proposed']['commission_daily_cap']);
         $this->assertSame(array_diff_key($proposal['scope']['before'], array_flip(['commission_percent', 'commission_daily_cap'])),
             array_diff_key($proposal['proposed'], array_flip(['commission_percent', 'commission_daily_cap'])));
         $this->assertSame($before, $one->fresh()->getAttributes());

@@ -44,7 +44,7 @@ final class ApiShapeTest extends QueueTestCase
         'P3B' => [
             'rider_offer' => ['offer.commission', 'offer.kept'],
             'rider_ride' => ['ride.kept'],
-            'rider_me' => ['commission', 'commission.percent', 'commission.daily_cap', 'commission.currency'],
+            'rider_me' => ['commission', 'commission.percent', 'commission.daily_cap', 'commission.currency', 'commission.credit', 'commission.paybill'],
         ],
     ];
 

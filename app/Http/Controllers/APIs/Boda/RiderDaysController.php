@@ -39,7 +39,7 @@ class RiderDaysController extends Controller
      * @queryParam from string Y-m-d. Example: 2026-11-01
      * @queryParam to string Y-m-d, not after today. Example: 2026-12-05
      *
-     * @response 200 {"days": [{"date": "2026-12-03", "rides": 14, "takings": 2100.0, "commission": 150.0, "paid": 150.0, "owed": 0.0, "capped": true, "vat": 20.69, "etims_invoice_number": null, "payments": []}], "owed": {"total": 0.0, "oldest_date": null}}
+     * @response 200 {"days": [{"date": "2026-12-03", "rides": 16, "takings": 2400.0, "commission": 200.0, "paid": 200.0, "owed": 0.0, "capped": true, "vat": 27.59, "etims_invoice_number": null, "payments": []}], "owed": {"total": 0.0, "oldest_date": null}}
      * @response 400 {"errors": {"from": ["The from field must be a date before or equal to to."]}}
      */
     public function index(Request $request): JsonResponse
@@ -80,7 +80,7 @@ class RiderDaysController extends Controller
      *
      * @urlParam date string required Y-m-d, not after today. Example: 2026-12-03
      *
-     * @response 200 {"day": {"date": "2026-12-03", "rides": 14, "takings": 2100.0, "commission": 150.0, "paid": 150.0, "owed": 0.0, "capped": true, "vat": 20.69, "etims_invoice_number": null, "payments": []}}
+     * @response 200 {"day": {"date": "2026-12-03", "rides": 16, "takings": 2400.0, "commission": 200.0, "paid": 200.0, "owed": 0.0, "capped": true, "vat": 27.59, "etims_invoice_number": null, "payments": []}}
      * @response 400 {"errors": {"date": ["The date field must be a date before or equal to 2026-12-05."]}}
      */
     public function show(string $date): JsonResponse

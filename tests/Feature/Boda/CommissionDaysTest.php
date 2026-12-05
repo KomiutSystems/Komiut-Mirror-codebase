@@ -127,8 +127,8 @@ final class CommissionDaysTest extends QueueTestCase
             ->assertJsonPath('today.owed', fn ($v): bool => (float) $v === $ride->commission)
             ->assertJsonPath('today.paid', 0)
             ->assertJsonPath('today.cap_left', null);
-        $this->getJson(self::API.'/me')->assertOk()
-            ->assertJsonPath('commission', ['percent' => 15, 'daily_cap' => null, 'currency' => 'KES']);
+        // The app's fee screens switch on with this key, so it waits for the cap switch.
+        $this->getJson(self::API.'/me')->assertOk()->assertJsonMissingPath('commission');
         $this->getJson(self::API.'/days')->assertOk()
             ->assertJsonPath('days.0.date', $today)
             ->assertJsonPath('days.0.commission', fn ($v): bool => (float) $v === $ride->commission)
@@ -164,7 +164,7 @@ final class CommissionDaysTest extends QueueTestCase
         ]]);
         $this->getJson(self::API.'/earnings')->assertOk()->assertJsonPath('today.cap_left', 0);
         $this->getJson(self::API.'/me')->assertOk()
-            ->assertJsonPath('commission', ['percent' => 9, 'daily_cap' => 150, 'currency' => 'KES']);
+            ->assertJsonPath('commission', ['percent' => 9, 'daily_cap' => 150, 'currency' => 'KES', 'credit' => 0, 'paybill' => null]);
     }
 
     #[Test]
@@ -178,7 +178,7 @@ final class CommissionDaysTest extends QueueTestCase
 
         $this->assertSame(150.0, $ride->commission_daily_cap);
         $this->assertSame(9.0, $ride->commission_percent);
-        $this->assertSame(min(round($ride->fare * 0.09, 2), 15.0), $offer->commission);
+        $this->assertSame(min(round($ride->fare * 9 / 100), 15.0), $offer->commission);
         $this->assertTrue($this->boda()->accept($rider, $offer)->ok);
         $ride->refresh();
         $this->assertSame($offer->commission, $ride->commission_ceiling);
@@ -258,7 +258,7 @@ final class CommissionDaysTest extends QueueTestCase
         DB::table('boda_ride_offers')->where('id', $offer->id)->update(['commission' => null]);
 
         $this->assertTrue($this->boda()->accept($rider, $offer->refresh())->ok);
-        $this->assertSame(round($ride->fare * 0.09, 2), $ride->refresh()->commission_ceiling);
+        $this->assertSame(round($ride->fare * 9 / 100), $ride->refresh()->commission_ceiling);
     }
 
     #[Test]
@@ -430,5 +430,51 @@ final class CommissionDaysTest extends QueueTestCase
         $this->assertSame(1357, CommissionPolicy::percentOf(11000, 12.34)); // 13.574
         $this->assertSame(2069, CommissionPolicy::vat(15000));
         $this->assertSame(0, CommissionPolicy::limit(9000, 15000, 16000));
+        // Capped policy: whole shillings, half up.
+        $this->assertSame([1400, 1200, 1100, 700], array_map(fn (int $fare): int => CommissionPolicy::shillingsOf($fare * 100, 9), [150, 130, 120, 80]));
+        $this->assertSame(2759, CommissionPolicy::vat(20000));
+        $this->assertSame(17700, CommissionPolicy::room(20000, 2250)); // a legacy 22.50 leaves 177, not 177.50
+        $this->assertSame(0, CommissionPolicy::room(20000, 20050));
+    }
+
+    #[Test]
+    public function the_fee_is_whole_shillings_and_seventeen_rides_at_130_reach_the_200_cap(): void
+    {
+        $this->capOn(9, 200);
+        $this->at('2026-12-03 09:00');
+        $rider = $this->makeRider();
+
+        $charged = [];
+        foreach ([150, 130, 120, 80] as $fare) {
+            $charged[] = $this->complete($this->onTrip($rider, $fare, null, cap: 200), $rider)->commission;
+        }
+        $this->assertSame([14.0, 12.0, 11.0, 7.0], $charged);
+
+        $this->at('2026-12-04 09:00');
+        $charged = [];
+        for ($i = 0; $i < 18; $i++) {
+            $charged[] = $this->complete($this->onTrip($rider, 130, null, cap: 200), $rider)->commission;
+        }
+        $this->assertSame(168.0, array_sum(array_slice($charged, 0, 14)));
+        $this->assertSame([8.0, 0.0], array_slice($charged, 16));
+        $row = $this->day($rider, '2026-12-04');
+        $this->assertSame(20000, (int) $row->commission_cents);
+        $this->assertTrue((bool) $row->capped);
+        $this->assertBooksBalance($rider);
+    }
+
+    #[Test]
+    public function a_legacy_fee_with_cents_leaves_a_whole_shilling_cap(): void
+    {
+        $this->capOn(9, 200);
+        $this->at('2026-12-03 09:00');
+        $rider = $this->makeRider();
+        $this->complete($this->onTrip($rider, 150, null, cap: null, percent: 15), $rider); // 22.50
+        $this->assertSame(177.0, $this->complete($this->onTrip($rider, 5000, null, cap: 200), $rider)->commission);
+        $this->assertTrue((bool) $this->day($rider, '2026-12-03')->capped, 'Fifty cents left is no room.');
+        $this->assertSame(0.0, $this->complete($this->onTrip($rider, 500, null, cap: 200), $rider)->commission);
+
+        Sanctum::actingAs($rider->user);
+        $this->getJson(self::API.'/earnings')->assertOk()->assertJsonPath('today.cap_left', 0);
     }
 }

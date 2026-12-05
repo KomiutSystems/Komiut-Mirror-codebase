@@ -85,7 +85,7 @@ final class Tariffs
             'per_minute' => (float) ($v['per_minute'] ?? $d['per_minute'] ?? 3),
             'minimum_fare' => (float) ($v['minimum_fare'] ?? $d['minimum_fare'] ?? 100),
             'commission_percent' => (float) ($v['commission_percent'] ?? $d['commission_percent'] ?? 15),
-            'commission_daily_cap' => (float) ($v['commission_daily_cap'] ?? $d['commission_daily_cap'] ?? 150),
+            'commission_daily_cap' => (float) ($v['commission_daily_cap'] ?? $d['commission_daily_cap'] ?? 200),
             'search_radius_km' => (float) ($v['search_radius_km'] ?? $d['search_radius_km'] ?? 5),
             'offer_seconds' => (int) ($v['offer_seconds'] ?? $d['offer_seconds'] ?? 20),
         ];

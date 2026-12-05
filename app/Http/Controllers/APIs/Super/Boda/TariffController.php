@@ -37,7 +37,7 @@ class TariffController extends Controller
      * @queryParam class string Only boda for now. Example: boda
      * @queryParam brand string Defaults to the console's brand. Example: komiut
      *
-     * @response {"brand": "komiut", "class": "boda", "custom": true, "tariff": {"base_fare": 50.0, "per_km": 30.0, "per_minute": 3.0, "minimum_fare": 100.0, "commission_percent": 15.0, "commission_daily_cap": 150.0, "search_radius_km": 5.0, "offer_seconds": 20}, "changes": [{"id": 1, "before": null, "after": {"base_fare": 50.0}, "user": {"id": 1, "name": "Ops Admin"}, "created_at": "2026-12-03T10:00:00+00:00"}]}
+     * @response {"brand": "komiut", "class": "boda", "custom": true, "tariff": {"base_fare": 50.0, "per_km": 30.0, "per_minute": 3.0, "minimum_fare": 100.0, "commission_percent": 15.0, "commission_daily_cap": 200.0, "search_radius_km": 5.0, "offer_seconds": 20}, "changes": [{"id": 1, "before": null, "after": {"base_fare": 50.0}, "user": {"id": 1, "name": "Ops Admin"}, "created_at": "2026-12-03T10:00:00+00:00"}]}
      */
     public function show(Request $request): JsonResponse
     {
@@ -65,11 +65,11 @@ class TariffController extends Controller
      * @bodyParam per_minute number KES per minute. Example: 3
      * @bodyParam minimum_fare number KES. Example: 120
      * @bodyParam commission_percent number 0 to 50. Example: 15
-     * @bodyParam commission_daily_cap number KES per rider per Nairobi day, once the cap is switched on. Example: 150
+     * @bodyParam commission_daily_cap integer Whole KES per rider per Nairobi day, once the cap is switched on. Example: 200
      * @bodyParam search_radius_km number 0.5 to 30. Example: 5
      * @bodyParam offer_seconds integer 10 to 60. Example: 20
      *
-     * @response {"brand": "komiut", "class": "boda", "custom": true, "tariff": {"base_fare": 60.0, "per_km": 32.0, "per_minute": 3.0, "minimum_fare": 120.0, "commission_percent": 15.0, "commission_daily_cap": 150.0, "search_radius_km": 5.0, "offer_seconds": 20}, "changes": []}
+     * @response {"brand": "komiut", "class": "boda", "custom": true, "tariff": {"base_fare": 60.0, "per_km": 32.0, "per_minute": 3.0, "minimum_fare": 120.0, "commission_percent": 15.0, "commission_daily_cap": 200.0, "search_radius_km": 5.0, "offer_seconds": 20}, "changes": []}
      * @response 400 {"errors": {"commission_percent": ["The commission percent field must not be greater than 50."]}}
      */
     public function update(Request $request): JsonResponse
@@ -81,7 +81,7 @@ class TariffController extends Controller
             'per_minute' => $money,
             'minimum_fare' => $money,
             'commission_percent' => ['sometimes', 'required', 'numeric', 'min:0', 'max:50'],
-            'commission_daily_cap' => $money,
+            'commission_daily_cap' => ['sometimes', 'required', 'integer', 'min:0', 'max:100000'],
             'search_radius_km' => ['sometimes', 'required', 'numeric', 'min:0.5', 'max:30'],
             'offer_seconds' => ['sometimes', 'required', 'integer', 'min:10', 'max:60'],
         ]);

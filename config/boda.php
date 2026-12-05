@@ -11,7 +11,7 @@ return [
         'minimum_fare' => (float) env('BODA_MINIMUM_FARE', 100),
         'commission_percent' => (float) env('BODA_COMMISSION_PERCENT', 15),
         // KES per rider per Nairobi day; applies only while commission_cap_enabled.
-        'commission_daily_cap' => (float) env('BODA_COMMISSION_DAILY_CAP', 150),
+        'commission_daily_cap' => (float) env('BODA_COMMISSION_DAILY_CAP', 200),
         'search_radius_km' => (float) env('BODA_SEARCH_RADIUS_KM', 5),
         'offer_seconds' => (int) env('BODA_OFFER_SECONDS', 20),
     ],

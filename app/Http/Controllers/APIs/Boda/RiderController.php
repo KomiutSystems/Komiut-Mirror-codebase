@@ -69,7 +69,9 @@ class RiderController extends Controller
      * and my live offer. `rider` is null when the caller has never applied.
      * `ready_to_ride` is false until approved with a verified, in-date licence
      * and insurance; `missing` says what is lacking (not_approved, licence,
-     * licence_expired, insurance, insurance_expired).
+     * licence_expired, insurance, insurance_expired). `commission` appears only
+     * once the daily cap is switched on: `credit` is money paid beyond what was
+     * owed; `paybill` is null until the brand's shortcode is provisioned.
      *
      * @authenticated
      *
@@ -86,7 +88,7 @@ class RiderController extends Controller
         $open = $openId !== null ? BodaRide::with('passenger')->find($openId) : null;
         $offer = $rider->isApproved() && $open === null ? $this->dispatcher->currentOfferFor($rider) : null;
 
-        return response()->json([
+        $me = [
             'rider' => RideView::rider($rider),
             'balance' => $this->ledger->balance((int) $rider->id),
             'open_ride' => $open !== null ? RideView::forRider($open) : null,
@@ -94,9 +96,16 @@ class RiderController extends Controller
             'ready_to_ride' => $rider->readyToRide(),
             'missing' => $rider->missingForRide(),
             'intro_seen_at' => $rider->intro_seen_at?->copy()->utc()->toIso8601String(),
-            // daily_cap is null while no cap applies.
-            'commission' => $this->commissions->terms($rider),
-        ]);
+        ];
+        // The app turns its in-app fee screens on when this key appears, so it waits for the switch.
+        if (config('boda.commission_cap_enabled', false)) {
+            $me['commission'] = $this->commissions->terms($rider) + [
+                'credit' => CommissionPolicy::kes($this->ledger->unappliedCents((int) $rider->id)),
+                'paybill' => null,
+            ];
+        }
+
+        return response()->json($me);
     }
 
     /** Record the caller's first intro acknowledgement, without changing rider eligibility. */
