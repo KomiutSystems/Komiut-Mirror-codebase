@@ -69,4 +69,22 @@ final class OfferWindowProposalTest extends QueueTestCase
         }
         $this->assertSame(0, BodaTariff::count());
     }
+
+    #[Test]
+    public function commission_cap_proposal_changes_only_rate_and_cap_and_writes_nothing(): void
+    {
+        config(['brands.testing' => []]);
+        $one = BodaTariff::create(['brand' => 'testing', 'class' => 'boda'] + config('boda.tariff'));
+        $before = $one->fresh()->getAttributes();
+
+        $this->assertSame(0, Artisan::call('boda:propose-commission-cap', ['--brand' => 'testing']));
+        $proposal = json_decode(Artisan::output(), true, flags: JSON_THROW_ON_ERROR);
+        $this->assertFalse($proposal['applied']);
+        $this->assertEquals(9, $proposal['proposed']['commission_percent']);
+        $this->assertEquals(150, $proposal['proposed']['commission_daily_cap']);
+        $this->assertSame(array_diff_key($proposal['scope']['before'], array_flip(['commission_percent', 'commission_daily_cap'])),
+            array_diff_key($proposal['proposed'], array_flip(['commission_percent', 'commission_daily_cap'])));
+        $this->assertSame($before, $one->fresh()->getAttributes());
+        $this->assertSame(2, Artisan::call('boda:propose-commission-cap', ['--brand' => 'unknown']));
+    }
 }

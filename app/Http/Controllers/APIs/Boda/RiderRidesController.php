@@ -89,7 +89,7 @@ class RiderRidesController extends Controller
      *
      * @urlParam offer integer required Example: 31
      *
-     * @response 200 {"ride": {"id": 812, "status": "accepted", "fare": 200.0, "can_cancel": true, "commission": null, "passenger": {"name": "Jane W", "phone": "254700000001"}}}
+     * @response 200 {"ride": {"id": 812, "status": "accepted", "fare": 200.0, "can_cancel": true, "commission": 30.0, "kept": 170.0, "passenger": {"name": "Jane W", "phone": "254700000001"}}}
      * @response 409 {"error": "This ride is no longer available.", "reason": "offer_gone"}
      * @response 409 {"error": "Finish your current ride before taking another.", "reason": "already_on_a_ride"}
      */
@@ -149,7 +149,7 @@ class RiderRidesController extends Controller
      *
      * @urlParam ride integer required Example: 812
      *
-     * @response 200 {"ride": {"id": 812, "status": "in_progress", "fare": 200.0, "can_cancel": false, "commission": null, "passenger": {"name": "Jane W", "phone": "254700000001"}}}
+     * @response 200 {"ride": {"id": 812, "status": "in_progress", "fare": 200.0, "can_cancel": false, "commission": 30.0, "kept": 170.0, "passenger": {"name": "Jane W", "phone": "254700000001"}}}
      * @response 404 {"error": "That ride was not found.", "reason": "not_found"}
      */
     public function show(int $ride): JsonResponse
@@ -209,7 +209,7 @@ class RiderRidesController extends Controller
      *
      * @urlParam ride integer required Example: 812
      *
-     * @response 200 {"ride": {"id": 812, "status": "completed", "paid": true, "fare": 200.0, "commission": 30.0}}
+     * @response 200 {"ride": {"id": 812, "status": "completed", "paid": true, "fare": 200.0, "commission": 30.0, "kept": 170.0}}
      */
     public function complete(int $ride): JsonResponse
     {

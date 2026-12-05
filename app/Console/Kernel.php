@@ -128,6 +128,10 @@ class Kernel extends ConsoleKernel
         // enough while the payments behind it are still traceable.
         $schedule->command('wallet:reconcile --quiet-when-clean')->dailyAt('00:10')->withoutOverlapping()->onOneServer();
 
+        // Dates boda charges written by a host still on pre-day-account code, then
+        // checks day accounts against the ledger. Idempotent; cheap with no undated rows.
+        $schedule->command('boda:reconcile-days --backfill')->hourly()->withoutOverlapping()->onOneServer();
+
         // Accrue what the SACCOs are owed, once the business day has closed.
         // 03:30 EAT (00:30 UTC) -- after the 03:00 boundary so the day it sweeps
         // is complete, and after wallet:reconcile at 03:10 so a day that does

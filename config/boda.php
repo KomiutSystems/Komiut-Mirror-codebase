@@ -10,6 +10,8 @@ return [
         'per_minute' => (float) env('BODA_PER_MINUTE', 3),
         'minimum_fare' => (float) env('BODA_MINIMUM_FARE', 100),
         'commission_percent' => (float) env('BODA_COMMISSION_PERCENT', 15),
+        // KES per rider per Nairobi day; applies only while commission_cap_enabled.
+        'commission_daily_cap' => (float) env('BODA_COMMISSION_DAILY_CAP', 150),
         'search_radius_km' => (float) env('BODA_SEARCH_RADIUS_KM', 5),
         'offer_seconds' => (int) env('BODA_OFFER_SECONDS', 20),
     ],
@@ -48,6 +50,10 @@ return [
     'max_candidates' => max(1, (int) env('BODA_MAX_CANDIDATES', 5)),
 
     'currency' => 'KES',
+
+    // Off: rides are charged percent x fare, uncapped, as before. On: rides
+    // requested from then on freeze the brand's daily cap. Flip at cutover.
+    'commission_cap_enabled' => (bool) env('BODA_COMMISSION_CAP_ENABLED', false),
 
     // Enable only after the intro backfill and upgraded app adoption.
     'require_intro' => (bool) env('BODA_REQUIRE_INTRO', false),

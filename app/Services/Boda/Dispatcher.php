@@ -46,6 +46,7 @@ final class Dispatcher
         private readonly Presence $presence,
         private readonly RiderLedger $ledger,
         private readonly NotificationService $notifications,
+        private readonly CommissionPolicy $commissions,
     ) {}
 
     /**
@@ -117,8 +118,8 @@ final class Dispatcher
                 'distance_km' => $quote['distance_km'],
                 'duration_minutes' => $quote['duration_minutes'],
                 'fare' => $quote['fare'],
-                // The rate the ride was priced under is the rate it is charged at.
-                'commission_percent' => $tariff['commission_percent'],
+                // The policy the ride was priced under is the policy it is charged at.
+                ...$this->commissions->freeze($tariff),
                 'payment_method' => $payment,
                 'requested_at' => $now,
                 'dispatch_deadline' => $now->copy()->addMinutes($this->searchMinutes()),
@@ -204,6 +205,8 @@ final class Dispatcher
                     'rider_id' => $c['rider_id'],
                     'status' => OfferStatus::Pending->value,
                     'distance_km' => $c['distance_km'],
+                    // A plain read of today's total: shown to the rider, frozen at accept.
+                    'commission' => $this->commissions->preview($fresh, (int) $c['rider_id'], $now),
                     'offered_at' => $now,
                     'expires_at' => $now->copy()->addSeconds($tariff['offer_seconds']),
                 ]);
@@ -341,6 +344,10 @@ final class Dispatcher
                         'status' => RideStatus::Accepted->value,
                         'rider_id' => $rider->id,
                         'accepted_at' => $now,
+                        // Never more than the rider was offered; an offer made before
+                        // offers carried a commission gets today's preview instead.
+                        'commission_ceiling' => $offer->commission
+                            ?? $this->commissions->preview($requested, (int) $rider->id, $now),
                         'updated_at' => $now,
                     ]);
                 if ($assigned !== 1) {
@@ -769,21 +776,23 @@ final class Dispatcher
         return DispatchResult::ok(['ride' => RideView::forRider($fresh)], 200, $fresh);
     }
 
-    /** Inside the ride's lock: completed, cash paid, commission at the rate it was priced under, ledgered once. */
+    /** Inside the ride's lock: completed, cash paid, charged under its frozen policy, ledgered once. */
     private function markCompleted(BodaRide $fresh, CarbonInterface $now): void
     {
-        $commission = $fresh->commission_percent !== null
-            ? $this->pricing->commissionAt((float) $fresh->fare, (float) $fresh->commission_percent)
-            : $this->pricing->commission((float) $fresh->fare, (string) $fresh->brand, $fresh->class);
+        $riderId = (int) $fresh->rider_id;
+        // Ride lock, then the rider's money lock: the day total read below is current.
+        $this->ledger->lockRider($riderId);
+        $day = CommissionPolicy::day($now);
+        $charge = $this->commissions->charge($fresh, $riderId, $day);
 
         $fresh->forceFill([
             'status' => RideStatus::Completed,
             'completed_at' => $now,
-            'commission' => $commission,
+            'commission' => CommissionPolicy::kes($charge['cents']),
             'paid_at' => $now,
         ])->save();
 
-        $this->ledger->recordCashCommission($fresh);
+        $this->ledger->recordCashCommission($fresh, $day, $charge['capped']);
     }
 
     private function hasLiveOffer(int $rideId): bool

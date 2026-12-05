@@ -41,6 +41,11 @@ final class ApiShapeTest extends QueueTestCase
             'onboarding_application' => ['application.terms_accepted', 'application.safety_gear', 'application.terms_version', 'application.terms_url', 'application.accepted_terms_version'],
             'rider_me' => ['intro_seen_at'],
         ],
+        'P3B' => [
+            'rider_offer' => ['offer.commission', 'offer.kept'],
+            'rider_ride' => ['ride.kept'],
+            'rider_me' => ['commission', 'commission.percent', 'commission.daily_cap', 'commission.currency'],
+        ],
     ];
 
     protected function setUp(): void

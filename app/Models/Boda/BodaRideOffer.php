@@ -17,7 +17,7 @@ class BodaRideOffer extends Model
     protected $table = 'boda_ride_offers';
 
     protected $fillable = [
-        'brand', 'ride_id', 'rider_id', 'status', 'distance_km', 'offered_at', 'expires_at', 'responded_at',
+        'brand', 'ride_id', 'rider_id', 'status', 'distance_km', 'commission', 'offered_at', 'expires_at', 'responded_at',
     ];
 
     protected $casts = [
@@ -25,6 +25,7 @@ class BodaRideOffer extends Model
         'rider_id' => 'integer',
         'status' => OfferStatus::class,
         'distance_km' => 'float',
+        'commission' => 'float',
         'offered_at' => 'datetime',
         'expires_at' => 'datetime',
         'responded_at' => 'datetime',

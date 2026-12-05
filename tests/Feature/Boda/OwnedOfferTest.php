@@ -57,6 +57,8 @@ final class OwnedOfferTest extends QueueTestCase
             ->assertJsonPath('offer.seconds_left', $status === 'pending' ? 18 : 0);
 
         $expected = json_decode(file_get_contents(base_path('tests/Fixtures/api_keys/rider_offer.json')), true, flags: JSON_THROW_ON_ERROR);
+        // P3B: commission and kept against today's cap.
+        array_push($expected, 'offer.commission', 'offer.kept');
         $keys = $this->keys($response->json());
         sort($expected);
         sort($keys);

@@ -9,6 +9,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Boda\BodaRide;
 use App\Models\Boda\BodaRider;
 use App\Models\Boda\BodaRiderLedgerEntry;
+use App\Services\Boda\CommissionPolicy;
 use App\Services\Boda\Dispatcher;
 use App\Services\Boda\Presence;
 use App\Services\Boda\RiderLedger;
@@ -32,6 +33,7 @@ class RiderController extends Controller
         private readonly Presence $presence,
         private readonly RiderLedger $ledger,
         private readonly Dispatcher $dispatcher,
+        private readonly CommissionPolicy $commissions,
     ) {}
 
     /**
@@ -92,6 +94,8 @@ class RiderController extends Controller
             'ready_to_ride' => $rider->readyToRide(),
             'missing' => $rider->missingForRide(),
             'intro_seen_at' => $rider->intro_seen_at?->copy()->utc()->toIso8601String(),
+            // daily_cap is null while no cap applies.
+            'commission' => $this->commissions->terms($rider),
         ]);
     }
 
@@ -228,13 +232,15 @@ class RiderController extends Controller
      *
      * `balance` is what the platform owes me (+) or I owe it (-): each cash
      * ride adds minus its commission; payouts and adjustments settle it.
-     * `today` counts completed rides since midnight Nairobi time.
+     * `today` counts completed rides since midnight Nairobi time; `takings`
+     * equals `gross`, `paid`/`owed` are today's commission settled and not,
+     * `cap_left` what today's cap still leaves (null while no cap applies).
      *
      * @authenticated
      *
      * @queryParam page integer Example: 1
      *
-     * @response 200 {"balance": -90.0, "today": {"rides": 3, "gross": 600.0, "commission": 90.0, "net": 510.0}, "entries": [{"id": 9, "kind": "cash_commission", "amount": -30.0, "ride_id": 812, "note": null, "created_at": "2026-12-03T07:20:00+00:00"}], "current_page": 1, "last_page": 1, "total": 1}
+     * @response 200 {"balance": -90.0, "today": {"rides": 3, "gross": 600.0, "commission": 90.0, "net": 510.0, "takings": 600.0, "paid": 0.0, "owed": 54.0, "cap_left": 96.0}, "entries": [{"id": 9, "kind": "cash_commission", "amount": -30.0, "ride_id": 812, "note": null, "created_at": "2026-12-03T07:20:00+00:00"}], "current_page": 1, "last_page": 1, "total": 1}
      */
     public function earnings(Request $request): JsonResponse
     {
@@ -252,7 +258,7 @@ class RiderController extends Controller
 
         return response()->json([
             'balance' => $this->ledger->balance((int) $rider->id),
-            'today' => $this->ledger->today((int) $rider->id),
+            'today' => $this->ledger->today((int) $rider->id) + ['cap_left' => $this->commissions->capLeft($rider, now())],
             'entries' => collect($page->items())->map(fn (BodaRiderLedgerEntry $e): array => [
                 'id' => (int) $e->id,
                 'kind' => $e->kind,
