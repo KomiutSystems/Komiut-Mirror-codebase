@@ -100,7 +100,8 @@ class RiderController extends Controller
         // The app turns its in-app fee screens on when this key appears, so it waits for the switch.
         if (config('boda.commission_cap_enabled', false)) {
             $me['commission'] = $this->commissions->terms($rider) + [
-                'credit' => CommissionPolicy::kes($this->ledger->unappliedCents((int) $rider->id)),
+                // Debt not tied to a day is already in owed; credit never goes below zero.
+                'credit' => CommissionPolicy::kes(max(0, $this->ledger->unappliedCents((int) $rider->id))),
                 'paybill' => null,
             ];
         }
@@ -249,7 +250,7 @@ class RiderController extends Controller
      *
      * @queryParam page integer Example: 1
      *
-     * @response 200 {"balance": -90.0, "today": {"rides": 3, "gross": 600.0, "commission": 90.0, "net": 510.0, "takings": 600.0, "paid": 0.0, "owed": 54.0, "cap_left": 96.0}, "entries": [{"id": 9, "kind": "cash_commission", "amount": -30.0, "ride_id": 812, "note": null, "created_at": "2026-12-03T07:20:00+00:00"}], "current_page": 1, "last_page": 1, "total": 1}
+     * @response 200 {"balance": -54.0, "today": {"rides": 3, "gross": 600.0, "commission": 54.0, "net": 546.0, "takings": 600.0, "paid": 0.0, "owed": 54.0, "cap_left": 146.0}, "entries": [{"id": 9, "kind": "cash_commission", "amount": -18.0, "ride_id": 812, "note": null, "created_at": "2026-12-03T07:20:00+00:00"}], "current_page": 1, "last_page": 1, "total": 1}
      */
     public function earnings(Request $request): JsonResponse
     {

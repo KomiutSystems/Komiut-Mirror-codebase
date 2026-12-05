@@ -464,6 +464,26 @@ final class CommissionDaysTest extends QueueTestCase
     }
 
     #[Test]
+    public function credit_never_goes_negative_when_a_debit_has_nothing_to_reverse(): void
+    {
+        $this->capOn(9, 200);
+        $rider = $this->makeRider();
+        $ledger = app(RiderLedger::class);
+        $ledger->recordPayout($rider->id, 50, 'payout with no hand-in');
+        $ledger->recordAdjustment($rider->id, 30, 'handed in');
+        $this->assertSame(-2000, $ledger->unappliedCents($rider->id));
+
+        Sanctum::actingAs($rider->user);
+        $this->getJson(self::API.'/me')->assertOk()->assertJsonPath('commission.credit', 0);
+        $this->getJson(self::API.'/days')->assertOk()->assertJsonPath('owed.total', 20);
+
+        $ledger->recordAdjustment($rider->id, 45, 'handed in');
+        $this->getJson(self::API.'/me')->assertOk()->assertJsonPath('commission.credit', 25);
+        $this->getJson(self::API.'/days')->assertOk()->assertJsonPath('owed.total', 0);
+        $this->assertBooksBalance($rider);
+    }
+
+    #[Test]
     public function a_legacy_fee_with_cents_leaves_a_whole_shilling_cap(): void
     {
         $this->capOn(9, 200);
