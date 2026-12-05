@@ -62,6 +62,17 @@ return [
             'after_commit' => false,
         ],
 
+        // Short-lived pushes have their own consumer, even when the default
+        // connection is synchronous. Dispatch/routing/build work stays elsewhere.
+        'urgent' => [
+            'driver' => 'redis',
+            'connection' => 'default',
+            'queue' => 'urgent',
+            'retry_after' => 30,
+            'block_for' => 1,
+            'after_commit' => true,
+        ],
+
         'redis' => [
             'driver' => 'redis',
             'connection' => 'default',

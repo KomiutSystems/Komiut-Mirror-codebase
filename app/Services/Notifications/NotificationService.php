@@ -47,8 +47,9 @@ class NotificationService
         ?string $titleKey = null,
         ?string $messageKey = null,
         array $params = [],
+        ?PushPayload $push = null,
     ): void {
-        if ($referenceId !== null && $this->alreadySent($user, $referenceId, $title)) {
+        if (($referenceId !== null || $push?->dedupeKey !== null) && $this->alreadySent($user, $referenceId, $title, $push)) {
             return;
         }
 
@@ -62,10 +63,11 @@ class NotificationService
             titleKey: $titleKey,
             messageKey: $messageKey,
             params: $params,
+            push: $push,
         ));
     }
 
-    private function alreadySent(User $user, string $referenceId, string $title): bool
+    private function alreadySent(User $user, ?string $referenceId, string $title, ?PushPayload $push): bool
     {
         // created_at bound, not just the (reference, title) match: see the class
         // docblock. Only the database channel writes these rows, so a
@@ -75,10 +77,11 @@ class NotificationService
         // than one that never arrives.
         $window = (int) config('notifications.dedupe_minutes', 30);
 
-        return $user->notifications()
-            ->where('data->referenceId', $referenceId)
-            ->where('data->title', $title)
-            ->where('created_at', '>=', now()->subMinutes($window))
-            ->exists();
+        $query = $user->notifications()->where('created_at', '>=', now()->subMinutes($window));
+        if ($push !== null) {
+            return $query->where('data->_pushDedupeKey', $push->dedupeIdentity(($referenceId ?? '').'|'.$title))->exists();
+        }
+
+        return $query->where('data->referenceId', $referenceId)->where('data->title', $title)->exists();
     }
 }

@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace App\Services\Notifications;
 
 use App\Models\FirebaseToken;
+use Carbon\CarbonImmutable;
+use Closure;
 use Google\Client as GoogleClient;
+use GuzzleHttp\Client as HttpClient;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Http;
@@ -79,6 +82,91 @@ class FcmSender
     }
 
     /**
+     * Typed delivery only. The local callback refreshes ownership and domain
+     * eligibility after OAuth latency; it is never serialized onto the queue.
+     *
+     * @param  ?Closure(FcmMessage): ?FcmMessage  $beforeSend
+     */
+    public function sendPush(string $token, FcmMessage $message, ?Closure $beforeSend = null, ?Closure $onUnregistered = null): FcmSendResult
+    {
+        if ($message->secondsLeft() < 1) {
+            return new FcmSendResult('skipped');
+        }
+        $config = $this->brandConfig($message->brand);
+        if ($config === null) {
+            return new FcmSendResult('permanent');
+        }
+
+        try {
+            $accessToken = $this->typedAccessToken($config['credentials'], min(2, $message->secondsLeft()));
+            if ($accessToken === null) {
+                return new FcmSendResult('retryable', 1);
+            }
+            $credentialBrand = $message->brand;
+            if ($beforeSend !== null) {
+                $message = $beforeSend($message);
+            }
+            if ($message === null || $message->secondsLeft() < 1) {
+                return new FcmSendResult('skipped');
+            }
+            if ($message->brand !== $credentialBrand) {
+                return new FcmSendResult('retryable', 1);
+            }
+            $wire = $message->wire($token);
+            if (strlen(json_encode($wire['message'], JSON_THROW_ON_ERROR)) > 4096) {
+                return new FcmSendResult('permanent');
+            }
+            $response = Http::withToken($accessToken)->connectTimeout(1)
+                ->timeout(min(3, $message->secondsLeft()))
+                ->post("https://fcm.googleapis.com/v1/projects/{$config['project_id']}/messages:send", $wire);
+            if ($response->successful()) {
+                return new FcmSendResult('accepted');
+            }
+            foreach ((array) data_get($response->json(), 'error.details', []) as $detail) {
+                if (data_get($detail, 'errorCode') === 'UNREGISTERED') {
+                    // The typed caller fences cleanup against an account/brand
+                    // reassignment while this HTTP request was in flight.
+                    $onUnregistered?->__invoke();
+
+                    return new FcmSendResult('permanent');
+                }
+            }
+            if ($response->status() === 429 || $response->serverError()) {
+                $retryAfter = $this->retryAfter($response->header('Retry-After'));
+
+                return new FcmSendResult('retryable', max($response->status() === 429 ? 60 : 1, $retryAfter));
+            }
+
+            return new FcmSendResult('permanent');
+        } catch (Throwable) {
+            // Never log provider bodies, bearer tokens, recipient IDs or payload text.
+            Log::warning('push: typed provider attempt failed');
+
+            return new FcmSendResult('retryable', 1);
+        }
+    }
+
+    private function retryAfter(?string $value): int
+    {
+        if ($value === null || trim($value) === '') {
+            return 0;
+        }
+        if (ctype_digit(trim($value))) {
+            return min(2419200, (int) $value);
+        }
+        try {
+            return max(0, min(2419200, (int) ceil(CarbonImmutable::now()->diffInSeconds(CarbonImmutable::parse($value), false))));
+        } catch (Throwable) {
+            return 0;
+        }
+    }
+
+    protected function typedAccessToken(array|string $credentials, int $timeout): ?string
+    {
+        return $this->accessToken($credentials, $timeout);
+    }
+
+    /**
      * Firebase says this device is gone: the app was uninstalled, its data
      * cleared, or the token rotated. Only that answer -- 404 / UNREGISTERED.
      *
@@ -123,11 +211,14 @@ class FcmSender
      *
      * @param  array<string, mixed>|string  $credentials  the decoded key, or a path to it
      */
-    private function accessToken(array|string $credentials): ?string
+    private function accessToken(array|string $credentials, ?int $timeout = null): ?string
     {
         try {
-            return Cache::remember(FirebaseCredentials::cacheKey($credentials), now()->addMinutes(55), function () use ($credentials) {
+            return Cache::remember(FirebaseCredentials::cacheKey($credentials), now()->addMinutes(55), function () use ($credentials, $timeout) {
                 $client = new GoogleClient;
+                if ($timeout !== null) {
+                    $client->setHttpClient(new HttpClient(['timeout' => $timeout, 'connect_timeout' => min(1, $timeout)]));
+                }
                 $client->setAuthConfig($credentials);
                 $client->addScope('https://www.googleapis.com/auth/firebase.messaging');
                 $client->refreshTokenWithAssertion();
@@ -135,7 +226,7 @@ class FcmSender
                 return $client->getAccessToken()['access_token'] ?? null;
             });
         } catch (Throwable $e) {
-            Log::warning('fcm: could not obtain access token', ['error' => $e->getMessage()]);
+            Log::warning('fcm: could not obtain access token', $timeout === null ? ['error' => $e->getMessage()] : []);
 
             return null;
         }
