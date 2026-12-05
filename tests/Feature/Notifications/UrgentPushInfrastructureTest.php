@@ -52,7 +52,7 @@ final class UrgentPushInfrastructureTest extends TestCase
         $this->assertSame(10, $urgent->repeatSeconds);
         $this->assertTrue($urgent->onOneServer);
         $this->assertTrue($urgent->withoutOverlapping);
-        $this->assertTrue($urgent->runInBackground);
+        $this->assertFalse($urgent->runInBackground);
         $this->assertSame(1, $urgent->expiresAt);
 
         $prune = $events->first(fn ($event) => str_contains((string) $event->command, 'notifications:prune-push-receipts'));

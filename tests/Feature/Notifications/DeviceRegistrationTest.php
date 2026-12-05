@@ -242,7 +242,7 @@ final class DeviceRegistrationTest extends QueueTestCase
     }
 
     #[Test]
-    public function targeted_delivery_suppresses_cross_owner_legacy_ambiguity_until_a_new_claim(): void
+    public function delivery_selects_the_latest_legacy_owner_until_a_new_claim(): void
     {
         $user = $this->makePassenger();
         $other = $this->makePassenger();
@@ -253,7 +253,8 @@ final class DeviceRegistrationTest extends QueueTestCase
         $devices = app(DeviceRegistrations::class);
         $this->assertSame(['same-owner'], $devices->forRecipient($user->id, 'passenger')->pluck('firebase_token')->all());
         $this->assertNull($devices->currentForDelivery($first->id, $user->id, 'ambiguous', 'passenger'));
-        $this->assertCount(2, $devices->forRecipient($user->id), 'Generic legacy delivery keeps its existing path.');
+        $this->assertCount(1, $devices->forRecipient($user->id), 'Generic typed delivery also respects the latest owner.');
+        $this->assertSame(['ambiguous'], $devices->forRecipient($other->id, 'passenger')->pluck('firebase_token')->all());
         $claimed = $devices->register($user, 'ambiguous', ['role' => 'passenger']);
         $this->assertNotNull($devices->currentForDelivery($claimed->id, $user->id, 'ambiguous', 'passenger'));
         $this->assertNull($devices->currentForDelivery($claimed->id, $other->id, 'ambiguous', 'passenger'));

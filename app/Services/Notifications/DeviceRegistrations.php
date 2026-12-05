@@ -12,13 +12,15 @@ use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 use InvalidArgumentException;
 use RuntimeException;
+use Throwable;
 
 final class DeviceRegistrations
 {
-    /** Claim one install without choosing an owner for untouched legacy duplicates. */
+    /** Claim one install and retire its superseded legacy rows. */
     public function register(User $user, string $token, array $attributes = []): FirebaseToken
     {
         $data = Validator::make(['token' => $token] + array_intersect_key($attributes, array_flip([
@@ -56,7 +58,10 @@ final class DeviceRegistrations
             if ($device->locale === null && $device->platform === null && $device->device_id === null) {
                 // Preserve this owner's existing install preferences when a legacy login claims it.
                 $legacy = FirebaseToken::where('firebase_token', $token)->where('id', '!=', $device->id)
-                    ->where('user_id', $user->id)->where('brand', $brand)
+                    ->where('user_id', $user->id)
+                    ->where(fn (Builder $query) => $query->where('brand', $brand)->orWhereNull('brand'))
+                    ->orderByRaw('CASE WHEN brand = ? THEN 0 ELSE 1 END', [$brand])
+                    ->orderByRaw('updated_at IS NULL')
                     ->orderByDesc('updated_at')->orderByDesc('id')->first();
                 if ($legacy !== null) {
                     $device->forceFill($legacy->only(['platform', 'locale', 'device_id']));
@@ -80,17 +85,44 @@ final class DeviceRegistrations
     /** @return Collection<int, FirebaseToken> */
     public function forRecipient(int $userId, ?string $audience = null): Collection
     {
-        return $this->eligible($userId, $audience)->orderBy('id')->get()->unique('firebase_token')->values();
+        $devices = $this->eligible($userId, $audience)->orderBy('id')->get();
+        $candidates = $this->candidates($userId, $audience)->distinct()->count('firebase_token');
+        $this->logSuppressed(max(0, $candidates - $devices->count()));
+
+        return $devices;
     }
 
-    /** Re-read immediately before delivery; no lock is held across provider I/O. */
+    /** Re-read the install; the queued row id may have been replaced by its first claim. */
     public function currentForDelivery(int $deviceId, int $expectedUserId, string $expectedToken, ?string $audience = null): ?FirebaseToken
     {
-        return $this->eligible($expectedUserId, $audience)
-            ->whereKey($deviceId)->where('firebase_token', $expectedToken)->first();
+        $device = $this->eligible($expectedUserId, $audience)->where('firebase_token', $expectedToken)->first();
+        if ($device === null) {
+            $this->logSuppressed(1);
+        }
+
+        return $device;
     }
 
     private function eligible(int $userId, ?string $audience): Builder
+    {
+        // Resolve the newest raw-token row globally before checking its owner/role.
+        // Null timestamps are oldest; id breaks ties, including two null timestamps.
+        return $this->candidates($userId, $audience)->whereNotExists(function ($newer): void {
+            $newer->selectRaw('1')->from('firebase_tokens as newer_device')
+                ->whereColumn('newer_device.firebase_token', 'firebase_tokens.firebase_token')
+                ->where(function ($query): void {
+                    $query->whereColumn('newer_device.updated_at', '>', 'firebase_tokens.updated_at')
+                        ->orWhere(fn ($query) => $query->whereNotNull('newer_device.updated_at')->whereNull('firebase_tokens.updated_at'))
+                        ->orWhere(function ($query): void {
+                            $query->whereColumn('newer_device.id', '>', 'firebase_tokens.id')
+                                ->where(fn ($query) => $query->whereColumn('newer_device.updated_at', 'firebase_tokens.updated_at')
+                                    ->orWhere(fn ($query) => $query->whereNull('newer_device.updated_at')->whereNull('firebase_tokens.updated_at')));
+                        });
+                });
+        });
+    }
+
+    private function candidates(int $userId, ?string $audience): Builder
     {
         $query = FirebaseToken::where('user_id', $userId);
         if ($audience === null) {
@@ -100,18 +132,22 @@ final class DeviceRegistrations
             throw new InvalidArgumentException('Unsupported device audience.');
         }
 
-        $query->where(function (Builder $query) use ($audience): void {
+        return $query->where(function (Builder $query) use ($audience): void {
             $query->where('role', $audience);
             if (config('notifications.legacy_device_role_fallback', true)) {
                 $query->orWhereNull('role');
             }
         });
+    }
 
-        // A targeted push cannot choose between conflicting legacy owners. A fresh claim resolves it.
-        return $query->whereNotExists(function ($duplicate) use ($userId): void {
-            $duplicate->selectRaw('1')->from('firebase_tokens as other_device')
-                ->whereColumn('other_device.firebase_token', 'firebase_tokens.firebase_token')
-                ->where('other_device.user_id', '!=', $userId);
-        });
+    private function logSuppressed(int $count): void
+    {
+        if ($count > 0) {
+            try {
+                Log::info('push: devices suppressed', ['count' => $count]);
+            } catch (Throwable) {
+                // Diagnostics must not prevent an otherwise valid delivery.
+            }
+        }
     }
 }

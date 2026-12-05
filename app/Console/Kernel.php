@@ -249,7 +249,7 @@ class Kernel extends ConsoleKernel
         // Separate pending-age warning for expiring offers. Provider/job timeouts
         // bound reserved work; this check cannot establish handset delivery.
         $schedule->command('platform:check-queue-backlog --urgent')
-            ->everyTenSeconds()->withoutOverlapping(1)->onOneServer()->runInBackground();
+            ->everyTenSeconds()->withoutOverlapping(1)->onOneServer();
         $schedule->command('notifications:prune-push-receipts')
             ->dailyAt('04:20')->withoutOverlapping()->onOneServer();
         $schedule->command('platform:health-check')->everyMinute()->withoutOverlapping()->onOneServer();

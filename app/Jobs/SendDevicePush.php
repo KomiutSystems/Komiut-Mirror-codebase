@@ -36,6 +36,8 @@ class SendDevicePush implements ShouldBeEncrypted, ShouldQueue
 
     private ?string $deliveryBrand = null;
 
+    private ?int $deliveryDeviceId = null;
+
     public function __construct(
         public readonly int $recipientUserId,
         public readonly int $deviceId,
@@ -52,7 +54,9 @@ class SendDevicePush implements ShouldBeEncrypted, ShouldQueue
 
     public function retryUntil(): CarbonImmutable
     {
-        return $this->deadline;
+        // Let handle record stale delivery itself during a rolling deploy;
+        // an old worker may already have consumed several queue attempts.
+        return $this->deadline->addSeconds(30);
     }
 
     public function backoff(): array
@@ -66,7 +70,7 @@ class SendDevicePush implements ShouldBeEncrypted, ShouldQueue
         FcmSender $sender,
         PushDeliveryReceipts $receipts,
     ): void {
-        if ($this->deadline->lte(CarbonImmutable::now()->addSecond()) || $this->attempts() > $this->tries) {
+        if ($this->deadline->lte(CarbonImmutable::now()->addSecond())) {
             $this->recordOutcome('expired');
 
             return;
@@ -101,7 +105,7 @@ class SendDevicePush implements ShouldBeEncrypted, ShouldQueue
             $this->deviceToken,
             $message,
             fn (FcmMessage $current): ?FcmMessage => $receipts->stillOwned($key, $claim) ? $this->message($devices, $guard) : null,
-            fn () => DB::table('firebase_tokens')->where('id', $this->deviceId)
+            fn () => DB::table('firebase_tokens')->where('id', $this->deliveryDeviceId)
                 ->where('user_id', $this->recipientUserId)->where('firebase_token', $this->deviceToken)
                 ->where('brand', $this->deliveryBrand)->delete(),
         );
@@ -155,6 +159,7 @@ class SendDevicePush implements ShouldBeEncrypted, ShouldQueue
         }
         $brand = filled($device->brand) ? (string) $device->brand : (string) Context::get('brand', 'komiut');
         $this->deliveryBrand = $device->brand;
+        $this->deliveryDeviceId = (int) $device->id;
 
         return new FcmMessage(
             brand: $brand,
