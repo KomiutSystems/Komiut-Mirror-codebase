@@ -65,6 +65,20 @@ services:
     entrypoint: ["php", "artisan"]
     command: ["queue:work", "--sleep=3", "--tries=3", "--max-time=3600"]
 
+  # Keep the owner-run handset test environment on the same push consumer path.
+  urgent-worker:
+    image: ${IMAGE:-komiut:staging}
+    restart: unless-stopped
+    env_file: .env
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    volumes:
+      - storage:/var/www/storage
+    entrypoint: ["cli-entrypoint"]
+    command: ["queue:work", "urgent", "--queue=urgent", "--sleep=0", "--tries=3", "--timeout=10", "--max-time=3600"]
+    stop_grace_period: 15s
+
   scheduler:
     image: ${IMAGE:-komiut:staging}
     restart: unless-stopped
