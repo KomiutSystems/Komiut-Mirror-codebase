@@ -183,9 +183,11 @@ class ReconcileWalletFloat extends Command
      */
     private function everyTopUpTracesToAPayment(): void
     {
-        $orphans = WalletTransaction::where('kind', WalletEntryKind::TopUp->value)
-            ->whereNull('mpesa_id')
-            ->get(['id', 'wallet_id', 'amount_cents', 'reference']);
+        $orphans = WalletTransaction::query()
+            ->leftJoin('mpesas as payment', 'payment.id', '=', 'wallet_transactions.mpesa_id')
+            ->where('wallet_transactions.kind', WalletEntryKind::TopUp->value)
+            ->whereNull('payment.id')
+            ->get(['wallet_transactions.id', 'wallet_id', 'amount_cents', 'reference']);
 
         foreach ($orphans as $row) {
             $this->problems[] = sprintf(
@@ -253,7 +255,7 @@ class ReconcileWalletFloat extends Command
         }
     }
 
-    /** Check 7. A completed attempt must point at a ledger row, and only at one. */
+    /** Check 7. Attempt identity, its completion link and the economic credit must agree. */
     private function settledAttemptsAgreeWithTheLedger(): void
     {
         $completedWithoutMoney = WalletTopUp::where('status', WalletTopUpStatus::Completed->value)
@@ -270,6 +272,70 @@ class ReconcileWalletFloat extends Command
 
         if ($moneyWithoutCompletion > 0) {
             $this->problems[] = sprintf('%d top-up(s) credited money but are not marked completed', $moneyWithoutCompletion);
+        }
+
+        $brokenLinks = DB::table('wallet_top_ups as a')
+            ->leftJoin('wallet_transactions as t', 't.id', '=', 'a.wallet_transaction_id')
+            ->whereNotNull('a.wallet_transaction_id')
+            ->where(function ($query): void {
+                $query->whereNull('t.id')->orWhereColumn('t.wallet_id', '!=', 'a.wallet_id')
+                    ->orWhere('t.kind', '!=', WalletEntryKind::TopUp->value)
+                    ->orWhere('t.amount_cents', '<=', 0)
+                    ->orWhereColumn('t.amount_cents', '!=', 'a.amount_cents')
+                    ->orWhereRaw('t.mpesa_id IS DISTINCT FROM a.mpesa_id');
+            })->count();
+        if ($brokenLinks > 0) {
+            $this->problems[] = sprintf('%d settled top-up links disagree with their ledger credit', $brokenLinks);
+        }
+
+        // The old real-receipt/synthetic-receipt race can balance every money
+        // total while crediting one attempt twice. Examine recorded attempt
+        // identity, not receipt spelling. Text comparisons tolerate malformed
+        // historical JSON without casting untrusted values to numeric IDs.
+        $duplicateClaims = DB::selectOne(<<<'SQL'
+            WITH claims AS (
+                SELECT id AS entry_id, meta->>'top_up_id' AS attempt_key
+                FROM wallet_transactions WHERE meta->>'top_up_id' IS NOT NULL
+                UNION
+                SELECT id, substring(reference FROM length('topup:attempt:') + 1)
+                FROM wallet_transactions WHERE reference LIKE 'topup:attempt:%'
+            )
+            SELECT count(*) AS problems FROM (
+                SELECT a.id
+                FROM claims c
+                JOIN wallet_top_ups a ON CAST(a.id AS text) = c.attempt_key
+                JOIN wallet_transactions t ON t.id = c.entry_id
+                WHERE t.kind = ? AND t.amount_cents > 0
+                GROUP BY a.id HAVING count(*) > 1
+            ) duplicate_attempts
+        SQL, [WalletEntryKind::TopUp->value]);
+        if ((int) $duplicateClaims->problems > 0) {
+            $this->problems[] = sprintf('%d cases where multiple credits claim top-up attempt identity', $duplicateClaims->problems);
+        }
+
+        $invalidClaims = DB::selectOne(<<<'SQL'
+            WITH claims AS (
+                SELECT id AS entry_id, meta->>'top_up_id' AS attempt_key
+                FROM wallet_transactions WHERE meta->>'top_up_id' IS NOT NULL
+                UNION
+                SELECT id, substring(reference FROM length('topup:attempt:') + 1)
+                FROM wallet_transactions WHERE reference LIKE 'topup:attempt:%'
+            )
+            SELECT count(*) AS problems
+            FROM claims c
+            JOIN wallet_transactions t ON t.id = c.entry_id
+            LEFT JOIN wallet_top_ups a ON CAST(a.id AS text) = c.attempt_key
+            WHERE (
+                a.id IS NULL OR t.kind <> ? OR t.amount_cents <= 0
+                OR a.wallet_id <> t.wallet_id OR a.amount_cents <> t.amount_cents
+                OR a.wallet_transaction_id IS DISTINCT FROM t.id
+                OR a.mpesa_id IS DISTINCT FROM t.mpesa_id OR a.status <> ?
+                OR (t.meta->>'top_up_id' IS NOT NULL AND t.meta->>'top_up_id' <> CAST(a.id AS text))
+                OR (t.reference LIKE 'topup:attempt:%' AND t.reference <> 'topup:attempt:' || CAST(a.id AS text))
+              )
+        SQL, [WalletEntryKind::TopUp->value, WalletTopUpStatus::Completed->value]);
+        if ((int) $invalidClaims->problems > 0) {
+            $this->problems[] = sprintf('%d recorded top-up credit claims are missing or inconsistent with their attempt', $invalidClaims->problems);
         }
     }
 
