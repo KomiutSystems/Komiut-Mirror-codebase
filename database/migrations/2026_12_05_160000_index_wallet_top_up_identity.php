@@ -66,7 +66,9 @@ return new class extends Migration
         try {
             $previous = $connection->selectOne('SHOW lock_timeout', [], false)->lock_timeout;
             try {
-                $connection->selectOne("SELECT set_config('lock_timeout', '5s', false)", [], false);
+                // No lock_timeout: a concurrent build waits for every older snapshot in the
+                // database, so any >5s query would fail the deploy. It blocks no writers.
+                $connection->selectOne("SELECT set_config('lock_timeout', '0', false)", [], false);
                 $operation($connection);
             } finally {
                 $connection->selectOne("SELECT set_config('lock_timeout', ?, false)", [$previous], false);

@@ -274,6 +274,14 @@ class ReconcileWalletFloat extends Command
             $this->problems[] = sprintf('%d top-up(s) credited money but are not marked completed', $moneyWithoutCompletion);
         }
 
+        // Paid (receipt stored) but the prompt reply was lost, so recovery can never verify it.
+        $paidUnverifiable = WalletTopUp::whereNotNull('rail_receipt')->whereNull('rail_reference')
+            ->whereNull('wallet_transaction_id')->count();
+
+        if ($paidUnverifiable > 0) {
+            $this->problems[] = sprintf('%d top-up(s) were paid but cannot be verified (no prompt reference); credit by hand', $paidUnverifiable);
+        }
+
         $brokenLinks = DB::table('wallet_top_ups as a')
             ->leftJoin('wallet_transactions as t', 't.id', '=', 'a.wallet_transaction_id')
             ->whereNotNull('a.wallet_transaction_id')

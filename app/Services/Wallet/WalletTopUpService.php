@@ -452,8 +452,11 @@ final class WalletTopUpService
             throw new LogicException('Wallet attempt owner needs reconciliation.');
         }
         $reference = 'topup:attempt:'.$attempt->id;
-        $entries = WalletTransaction::where(fn ($query) => $query->where('reference', $reference)
-            ->orWhere('meta->top_up_id', (string) $attempt->id))->limit(2)->get();
+        // Two single-predicate lookups, no LIMIT: an OR with LIMIT made the planner
+        // seq-scan the ledger under the wallet lock (partial index has no stats).
+        $entries = WalletTransaction::where('reference', $reference)->get()
+            ->concat(WalletTransaction::where('meta->top_up_id', (string) $attempt->id)->get())
+            ->unique('id')->values();
         if ($entries->isEmpty()) {
             return null;
         }

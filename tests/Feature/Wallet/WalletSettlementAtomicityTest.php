@@ -370,4 +370,17 @@ final class WalletSettlementAtomicityTest extends QueueTestCase
         $this->assertSame(50000, (int) $attempt->wallet->fresh()->balance_cents);
         $this->assertSame(1, WalletTransaction::count());
     }
+
+    #[Test]
+    public function reconcile_flags_a_paid_prompt_whose_reference_was_lost(): void
+    {
+        $attempt = $this->attempt();
+        $this->artisan('wallet:reconcile --quiet-when-clean')->assertExitCode(0);
+        // Daraja accepted the push but our HTTP call timed out: no reference, yet the callback paid.
+        $attempt->forceFill(['rail_reference' => null, 'rail_receipt' => 'LOSTREPLY', 'status' => 'failed'])->save();
+
+        $this->artisan('wallet:reconcile')
+            ->expectsOutputToContain('paid but cannot be verified')->assertExitCode(1);
+        $this->assertSame(0, WalletTransaction::count());
+    }
 }

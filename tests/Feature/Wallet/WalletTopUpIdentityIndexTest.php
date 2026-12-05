@@ -85,7 +85,7 @@ final class WalletTopUpIdentityIndexTest extends TestCase
             if (preg_match('/^(CREATE|DROP) INDEX/', $query->sql)) {
                 $ddl[] = $query->sql;
                 $this->assertStringContainsString('INDEX CONCURRENTLY', $query->sql);
-                $this->assertSame('5s', $this->timeout());
+                $this->assertSame('0', $this->timeout());
                 $this->assertSame(0, $this->database->transactionLevel());
                 $this->assertFalse($this->database->getPdo()->inTransaction());
             }
