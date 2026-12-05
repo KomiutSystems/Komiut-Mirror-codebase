@@ -69,6 +69,7 @@ final class BodaPushDeliveryGuardTest extends QueueTestCase
             'boda_ride_offers' => $offer->id,
             'boda_riders', 'boda_rider_presence' => $rider->id,
             'users' => $rider->user_id,
+            'passengers' => $ride->passenger_id,
         };
         $key = $table === 'boda_rider_presence' ? 'rider_id' : 'id';
         $value = match ($value) {
@@ -77,7 +78,7 @@ final class BodaPushDeliveryGuardTest extends QueueTestCase
             '@yesterday' => now()->subDay()->toDateString(),
             default => $value,
         };
-        DB::table($table)->where($key, $id)->update([$column => $value]);
+        DB::table($table === 'passengers' ? 'users' : $table)->where($key, $id)->update([$column => $value]);
 
         $this->assertNull(app(BodaPushDeliveryGuard::class)->deadlineFor($rider->user_id, $condition));
         Http::assertNothingSent();
@@ -106,6 +107,8 @@ final class BodaPushDeliveryGuardTest extends QueueTestCase
             'wrong presence brand' => ['boda_rider_presence', 'brand', 'another'],
             'inactive user' => ['users', 'status', false],
             'deleted user' => ['users', 'deleted_at', '@now'],
+            'inactive passenger' => ['passengers', 'status', false],
+            'deleted passenger' => ['passengers', 'deleted_at', '@now'],
         ];
     }
 
@@ -134,6 +137,7 @@ final class BodaPushDeliveryGuardTest extends QueueTestCase
         $guard = app(BodaPushDeliveryGuard::class);
         $this->assertNull($guard->deadlineFor($rider->user_id, $condition));
         $ride->forceFill(['status' => RideStatus::Cancelled, 'cancelled_at' => now(), 'cancelled_by' => 'system'])->save();
+        DB::table('users')->where('id', $ride->passenger_id)->update(['status' => false]);
 
         $this->assertTrue($guard->deadlineFor($rider->user_id, $condition)->equalTo(now()->addMinutes(5)));
         $this->assertNull($guard->deadlineFor($ride->passenger_id, $condition));
@@ -151,6 +155,7 @@ final class BodaPushDeliveryGuardTest extends QueueTestCase
         $offer->forceFill(['status' => OfferStatus::Withdrawn, 'expires_at' => now()->subMinute()])->save();
         $replacement = $this->makeRider();
         $ride->forceFill(['status' => RideStatus::Accepted, 'rider_id' => $replacement->id])->save();
+        DB::table('users')->where('id', $ride->passenger_id)->update(['deleted_at' => now()]);
         $rider->forceFill(['status' => 'suspended'])->save();
         $this->onlineNearPickup($rider, 0.5, online: false);
 

@@ -169,6 +169,7 @@ class RiderController extends Controller
         }
 
         $this->presence->goOffline($rider);
+        $this->dispatcher->withdrawForRider($rider, 'rider_offline');
 
         return response()->json(['rider' => RideView::rider($rider->load('presence'))]);
     }

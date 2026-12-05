@@ -10,6 +10,10 @@ declare(strict_types=1);
 return [
 
     'boda' => [
+        'withdrawn' => [
+            'title' => 'Ombi la safari limeondolewa',
+            'body' => 'Ombi hili la safari halipatikani tena.',
+        ],
         'offer' => [
             'title' => 'KSh :fare · :pickup · :pickup_distance m',
             'title_no_address' => 'KSh :fare · mita :pickup_distance hadi abiria',

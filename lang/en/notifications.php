@@ -9,6 +9,10 @@ declare(strict_types=1);
 return [
 
     'boda' => [
+        'withdrawn' => [
+            'title' => 'Ride offer withdrawn',
+            'body' => 'This ride offer is no longer available.',
+        ],
         'offer' => [
             'title' => 'KSh :fare · :pickup · :pickup_distance m',
             'title_no_address' => 'KSh :fare · :pickup_distance m to pickup',

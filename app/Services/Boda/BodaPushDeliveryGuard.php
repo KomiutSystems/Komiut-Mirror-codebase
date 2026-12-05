@@ -53,7 +53,9 @@ final class BodaPushDeliveryGuard
         }
 
         BodaRider::whereReadyToRide($query, 'riders');
-        $expiresAt = $query->join('boda_rider_presence as presence', 'presence.rider_id', '=', 'riders.id')
+        $expiresAt = $query->join('users as passengers', 'passengers.id', '=', 'rides.passenger_id')
+            ->where('passengers.status', true)->whereNull('passengers.deleted_at')
+            ->join('boda_rider_presence as presence', 'presence.rider_id', '=', 'riders.id')
             ->where('presence.brand', $condition->brand)
             ->where('presence.online', true)
             ->where('rides.status', RideStatus::Requested->value)

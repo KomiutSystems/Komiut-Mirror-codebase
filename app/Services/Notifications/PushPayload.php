@@ -22,6 +22,7 @@ final readonly class PushPayload
         public ?string $collapseKey = null,
         public ?string $notificationTag = null,
         public ?string $dedupeKey = null,
+        public bool $modernOnly = false,
     ) {
         if (! preg_match('/^[a-z][a-z0-9_]{0,79}$/D', $type)
             || ! in_array($audience, [null, 'passenger', 'rider'], true)) {

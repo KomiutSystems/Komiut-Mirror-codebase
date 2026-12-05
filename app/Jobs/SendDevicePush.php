@@ -131,8 +131,16 @@ class SendDevicePush implements ShouldBeEncrypted, ShouldQueue
     private function message(DeviceRegistrations $devices, BodaPushDeliveryGuard $guard): ?FcmMessage
     {
         $push = $this->notification->push;
+        // A queued withdrawal must never become a visible legacy alert after a flag rollback.
+        if (($push->modernOnly ?? false) && ! config('notifications.boda_push_v2', false)) {
+            return null;
+        }
         $device = $devices->currentForDelivery($this->deviceId, $this->recipientUserId, $this->deviceToken, $push->audience);
         if ($device === null) {
+            return null;
+        }
+        if (($push->modernOnly ?? false) && $push->condition?->kind === 'withdrawn'
+            && $device->brand !== $push->condition->brand) {
             return null;
         }
         $deadline = $this->deadline;

@@ -10,6 +10,7 @@ use App\Jobs\SendDevicePush;
 use App\Models\FirebaseToken;
 use App\Notifications\Channels\FcmChannel;
 use App\Notifications\PlatformNotification;
+use App\Services\Boda\OfferWithdrawalPublisher;
 use App\Services\Notifications\DeliveryCondition;
 use App\Services\Notifications\FcmSender;
 use App\Services\Notifications\FirebaseCredentials;
@@ -123,6 +124,65 @@ final class TypedPushTransportTest extends QueueTestCase
     public static function wireVersions(): array
     {
         return ['legacy wire' => [false], 'typed wire' => [true]];
+    }
+
+    #[Test]
+    #[DataProvider('modernOnlyFlagChanges')]
+    public function a_queued_modern_only_withdrawal_never_becomes_a_visible_legacy_alert(string $when): void
+    {
+        $user = $this->makeUser();
+        $device = $this->device($user->id, 'withdrawn');
+        $push = new PushPayload('ride_offer_withdrawn', ['offerId' => '7'], 'rider', true, true,
+            CarbonImmutable::now()->addMinutes(5), dedupeKey: 'offer:7:withdrawn', modernOnly: true);
+        $notification = $this->notification($push);
+        $this->assertTrue($notification->shouldSend($user, FcmChannel::class));
+        $sender = null;
+        if ($when === 'before fanout') {
+            config(['notifications.boda_push_v2' => false]);
+            $this->assertFalse($notification->shouldSend($user, FcmChannel::class));
+            (new FcmChannel(app(FcmSender::class)))->send($user, $notification);
+            Bus::assertNotDispatched(SendDevicePush::class);
+        } else {
+            $sender = $this->duringOAuth(fn () => config(['notifications.boda_push_v2' => false]));
+        }
+        Http::fake([self::URL => Http::response(['name' => 'must-not-send'])]);
+
+        $this->deliver($device, $notification, $sender);
+
+        Http::assertNothingSent();
+        $this->assertSame('skipped', DB::table('push_delivery_receipts')->sole()->outcome);
+    }
+
+    public static function modernOnlyFlagChanges(): array
+    {
+        return ['rollback before fanout/child' => ['before fanout'], 'rollback during OAuth' => ['during OAuth']];
+    }
+
+    #[Test]
+    public function a_pre_deploy_typed_payload_without_modern_only_still_delivers_the_legacy_format(): void
+    {
+        $user = $this->makeUser();
+        $device = $this->device($user->id, 'old-typed-job');
+        $push = $this->notification()->push;
+        $properties = get_object_vars($push);
+        unset($properties['modernOnly']);
+        $serialized = 'O:'.strlen(PushPayload::class).':"'.PushPayload::class.'":'.count($properties).':{';
+        foreach ($properties as $key => $value) {
+            $serialized .= serialize($key).serialize($value);
+        }
+        $old = unserialize($serialized.'}');
+        $this->assertInstanceOf(PushPayload::class, $old);
+        $this->assertFalse(isset($old->modernOnly));
+        config(['notifications.boda_push_v2' => false]);
+        $notification = $this->notification($old);
+        $this->assertTrue($notification->shouldSend($user, FcmChannel::class));
+        Http::fake([self::URL => Http::response(['name' => 'accepted'])]);
+
+        $this->deliver($device, $notification);
+
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => $request['message']['data'] === ['type' => 'ride', 'referenceId' => '42']
+            && isset($request['message']['notification']));
     }
 
     #[Test]
@@ -348,6 +408,45 @@ final class TypedPushTransportTest extends QueueTestCase
     public static function currentOfferLifetimes(): array
     {
         return ['shortened during OAuth' => [7], 'extended on server cannot extend queued snapshot' => [60]];
+    }
+
+    #[Test]
+    #[DataProvider('passengerRemovalColumns')]
+    public function passenger_removal_during_oauth_suppresses_the_offer_but_its_withdrawal_still_reaches_the_rider(string $column): void
+    {
+        Notification::fake();
+        config(['boda.presence_driver' => 'database']);
+        $rider = $this->riderNearPickup(0.6);
+        $ride = $this->requestRide($this->makePassenger());
+        $offer = $this->pendingOffer($ride);
+        $deadline = CarbonImmutable::instance($offer->expires_at);
+        $notice = $this->notification(new PushPayload('ride_offer', ['offerId' => (string) $offer->id], 'rider', true, true, $deadline,
+            new DeliveryCondition('offer', 'testing', $ride->id, $rider->id, $offer->id, $deadline), dedupeKey: 'offer:'.$offer->id));
+        $device = $this->device($rider->user_id, 'passenger-removal');
+        $sender = $this->duringOAuth(fn () => DB::table('users')->where('id', $ride->passenger_id)
+            ->update([$column => $column === 'status' ? false : now()]));
+        Http::fake([self::URL => Http::response(['name' => 'accepted'])]);
+
+        $this->deliver($device, $notice, $sender);
+
+        Http::assertNothingSent();
+        $this->assertSame('skipped', DB::table('push_delivery_receipts')->sole()->outcome);
+        $offer->forceFill(['status' => 'withdrawn', 'responded_at' => now()])->save();
+        app(OfferWithdrawalPublisher::class)->push($rider->user_id, 'testing', $ride->id, $rider->id, $offer->id, 'account_deleted', CarbonImmutable::now());
+        $withdrawal = Notification::sent($rider->user, PlatformNotification::class)
+            ->first(fn ($notification) => $notification->push?->type === 'ride_offer_withdrawn');
+        $this->assertNotNull($withdrawal);
+
+        $this->deliver($device, $withdrawal);
+
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => $request['message']['data']['type'] === 'ride_offer_withdrawn'
+            && $request['message']['data']['offerId'] === (string) $offer->id && ! isset($request['message']['notification']));
+    }
+
+    public static function passengerRemovalColumns(): array
+    {
+        return ['deleted account is inactive' => ['status'], 'soft-deleted passenger' => ['deleted_at']];
     }
 
     #[Test]

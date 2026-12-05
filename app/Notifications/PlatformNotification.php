@@ -116,6 +116,9 @@ class PlatformNotification extends Notification implements ShouldQueue
         if ($channel !== FcmChannel::class || $this->push === null) {
             return true;
         }
+        if (($this->push->modernOnly ?? false) && ! config('notifications.boda_push_v2', false)) {
+            return false;
+        }
         $createdAt = $this->pushCreatedAt ?? CarbonImmutable::now();
         if ($this->push->deadline($createdAt)->lte(CarbonImmutable::now()->addSecond())) {
             return false;
