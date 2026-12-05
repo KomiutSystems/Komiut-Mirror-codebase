@@ -44,8 +44,10 @@ return [
                 'scheme' => env('REVERB_SCHEME', 'https'),
                 'useTLS' => env('REVERB_SCHEME', 'https') === 'https',
             ],
+            // Bounded, so a hung Reverb can't hold a request or worker for Guzzle's 30s default.
             'client_options' => [
-                // Guzzle client options.
+                'connect_timeout' => (float) env('REVERB_CONNECT_TIMEOUT', 2),
+                'timeout' => (float) env('REVERB_TIMEOUT', 5),
             ],
         ],
 

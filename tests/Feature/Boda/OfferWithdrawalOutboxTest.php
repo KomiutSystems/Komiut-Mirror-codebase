@@ -68,7 +68,7 @@ final class OfferWithdrawalOutboxTest extends OfferWithdrawalTestCase
         });
         $row = $this->row($offer->id);
         Bus::assertDispatched(RelayBodaOfferWithdrawal::class, fn ($job): bool => $job->withdrawalId === (int) $row->id
-            && $job->connection === 'urgent' && $job->queue === 'urgent' && $job->afterCommit);
+            && $job->connection === null && $job->queue === null && $job->afterCommit);
         Bus::assertDispatchedTimes(RelayBodaOfferWithdrawal::class, 1);
         $this->assertNotNull($row->enqueued_at);
     }
@@ -388,10 +388,11 @@ final class OfferWithdrawalOutboxTest extends OfferWithdrawalTestCase
                 'database' => (int) (getenv('BODA_TEST_REDIS_DB') ?: 5),
                 'prefix' => 'p2b-outbox:'.Str::uuid().':', 'timeout' => 1.0, 'read_timeout' => 2.0,
             ],
-            'queue.connections.urgent.connection' => 'p2b_outbox_worker',
+            'queue.default' => 'redis',
+            'queue.connections.redis.connection' => 'p2b_outbox_worker',
         ]);
         Bus::fake()->except([RelayBodaOfferWithdrawal::class]);
-        $queue = Queue::connection('urgent');
+        $queue = Queue::connection('redis');
         $redis = Redis::connection('p2b_outbox_worker');
         $publisher = $this->publisher();
         /** @var Worker $worker */
@@ -400,18 +401,18 @@ final class OfferWithdrawalOutboxTest extends OfferWithdrawalTestCase
 
         try {
             $row = $this->recorded();
-            $this->assertSame(1, $queue->pendingSize('urgent'));
-            $this->committed(fn () => $worker->runNextJob('urgent', 'urgent', $options));
+            $this->assertSame(1, $queue->pendingSize('default'));
+            $this->committed(fn () => $worker->runNextJob('redis', 'default', $options));
             $this->assertSame(['push', 'broadcast'], array_column($publisher->calls, 'channel'));
             $this->assertNotNull($this->row($row->offer_id)->completed_at);
             $this->committed(fn () => Bus::dispatch(new RelayBodaOfferWithdrawal($row->id)));
-            $this->committed(fn () => $worker->runNextJob('urgent', 'urgent', $options));
+            $this->committed(fn () => $worker->runNextJob('redis', 'default', $options));
             $this->assertCount(2, $publisher->calls);
-            $this->assertSame(0, $queue->pendingSize('urgent'));
-            $this->assertSame(0, $queue->reservedSize('urgent'));
+            $this->assertSame(0, $queue->pendingSize('default'));
+            $this->assertSame(0, $queue->reservedSize('default'));
             $this->assertSame([0, 0], array_column($publisher->calls, 'transaction_level'));
         } finally {
-            $redis->del('queues:urgent', 'queues:urgent:notify', 'queues:urgent:reserved', 'queues:urgent:delayed');
+            $redis->del('queues:default', 'queues:default:notify', 'queues:default:reserved', 'queues:default:delayed');
             Redis::purge('p2b_outbox_worker');
         }
     }

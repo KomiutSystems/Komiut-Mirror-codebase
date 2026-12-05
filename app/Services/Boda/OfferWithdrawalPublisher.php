@@ -20,6 +20,10 @@ class OfferWithdrawalPublisher
 
     public function broadcast(int $recipientUserId, string $brand, int $rideId, int $riderId, int $offerId, string $reason, CarbonImmutable $occurredAt): void
     {
+        // Same cutoff as push: a stale removal is useless, and the row must finish.
+        if ($occurredAt->addMinutes(5)->lte(CarbonImmutable::now())) {
+            return;
+        }
         if ($this->recipient($recipientUserId, $brand, $rideId, $riderId, $offerId, $reason) === null) {
             return;
         }

@@ -22,7 +22,9 @@ class RelayBodaOfferWithdrawal implements ShouldQueue
 
     public function __construct(public readonly int $withdrawalId)
     {
-        $this->onConnection('urgent')->onQueue('urgent')->afterCommit();
+        // Default queue: the relay does websocket I/O, which must never hold up the
+        // urgent offer-push worker. Its push stage only queues the urgent send.
+        $this->afterCommit();
     }
 
     public function handle(OfferWithdrawalOutbox $outbox): void

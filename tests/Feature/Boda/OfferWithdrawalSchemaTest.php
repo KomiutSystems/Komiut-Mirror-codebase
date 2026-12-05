@@ -46,11 +46,11 @@ final class OfferWithdrawalSchemaTest extends QueueTestCase
     public function recovery_has_a_short_shared_scheduler_lock_and_the_lease_outlives_the_worker(): void
     {
         $job = new RelayBodaOfferWithdrawal(123);
-        $this->assertSame('urgent', $job->connection);
-        $this->assertSame('urgent', $job->queue);
+        $this->assertNull($job->connection);
+        $this->assertNull($job->queue);
         $this->assertTrue($job->afterCommit);
         $this->assertLessThan(OfferWithdrawalOutbox::CLAIM_SECONDS, $job->timeout);
-        $this->assertLessThan((int) config('queue.connections.urgent.retry_after'), OfferWithdrawalOutbox::CLAIM_SECONDS);
+        $this->assertLessThan((int) config('queue.connections.redis.retry_after'), OfferWithdrawalOutbox::CLAIM_SECONDS);
         $events = collect(app(Schedule::class)->events())
             ->filter(fn ($event): bool => str_contains($event->command ?? '', 'boda:recover-offer-withdrawals'));
         $this->assertCount(1, $events);
@@ -59,6 +59,7 @@ final class OfferWithdrawalSchemaTest extends QueueTestCase
         $this->assertTrue($event->withoutOverlapping);
         $this->assertSame(1, $event->expiresAt);
         $this->assertFalse($event->runInBackground);
-        $this->assertSame(10, $event->repeatSeconds);
+        $this->assertNull($event->repeatSeconds);
+        $this->assertSame('* * * * *', $event->expression);
     }
 }

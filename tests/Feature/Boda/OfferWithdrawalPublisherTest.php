@@ -57,6 +57,21 @@ final class OfferWithdrawalPublisherTest extends QueueTestCase
     }
 
     #[Test]
+    public function a_stale_withdrawal_is_not_broadcast_and_reverb_calls_are_bounded(): void
+    {
+        Event::fake([BodaOfferWithdrawn::class]);
+        [, , , $args] = $this->withdrawal();
+        $this->travel(5)->minutes();
+
+        app(OfferWithdrawalPublisher::class)->broadcast(...$args);
+
+        Event::assertNotDispatched(BodaOfferWithdrawn::class);
+        $client = config('broadcasting.connections.reverb.client_options');
+        $this->assertLessThanOrEqual(2, $client['connect_timeout']);
+        $this->assertLessThanOrEqual(5, $client['timeout']);
+    }
+
+    #[Test]
     public function a_withdrawal_after_expiry_and_reassignment_has_only_owned_identifiers_and_a_new_bounded_deadline(): void
     {
         Event::fake([BodaOfferWithdrawn::class]);
@@ -212,7 +227,7 @@ final class OfferWithdrawalPublisherTest extends QueueTestCase
 
     #[Test]
     #[DataProvider('pushSuppression')]
-    public function format_rollback_and_elapsed_delivery_window_suppress_only_the_push(bool $modern, int $age): void
+    public function format_rollback_and_elapsed_delivery_window_suppress_the_push(bool $modern, int $age): void
     {
         Event::fake([BodaOfferWithdrawn::class]);
         [, , , $args] = $this->withdrawal();
@@ -222,7 +237,8 @@ final class OfferWithdrawalPublisherTest extends QueueTestCase
         app(OfferWithdrawalPublisher::class)->broadcast(...$args);
         app(OfferWithdrawalPublisher::class)->push(...$args);
 
-        Event::assertDispatched(BodaOfferWithdrawn::class, 1);
+        // Past the five-minute window neither channel publishes, so the row can finish.
+        Event::assertDispatched(BodaOfferWithdrawn::class, $age < 300 ? 1 : 0);
         Notification::assertNothingSent();
     }
 
