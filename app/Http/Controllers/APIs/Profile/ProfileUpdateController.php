@@ -136,8 +136,10 @@ class ProfileUpdateController extends Controller
                 && (! is_scalar($phone) || Phone::normalise((string) $phone) === null
                     || Phone::normalise((string) $phone) !== Phone::normalise($user->phone));
 
-            if (($request->exists('firstname') && $request->input('firstname') !== $user->firstname)
-                || ($request->exists('lastname') && $request->input('lastname') !== $user->lastname)
+            if (($request->exists('firstname') && (($request->input('firstname') !== null && ! is_scalar($request->input('firstname')))
+                    || trim((string) $request->input('firstname')) !== trim((string) $user->firstname)))
+                || ($request->exists('lastname') && (($request->input('lastname') !== null && ! is_scalar($request->input('lastname')))
+                    || trim((string) $request->input('lastname')) !== trim((string) $user->lastname)))
                 || $phoneChanged) {
                 return response()->json(['error' => 'Rider identity changes require support.', 'reason' => 'rider_profile_locked'], 409);
             }

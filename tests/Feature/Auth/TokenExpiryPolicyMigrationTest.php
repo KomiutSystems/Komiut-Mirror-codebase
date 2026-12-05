@@ -31,6 +31,7 @@ final class TokenExpiryPolicyMigrationTest extends QueueTestCase
         config(['sanctum.short_expiration' => 1440, 'sanctum.guard' => []]);
         $migration = require database_path('migrations/2026_12_05_100000_add_expiry_policy_to_personal_access_tokens.php');
         $migration->down();
+        $migration->down();
         $this->assertFalse(Schema::hasColumn('personal_access_tokens', 'expiry_policy'));
         $user = $this->makeUser();
         $plains = [];
@@ -55,8 +56,14 @@ final class TokenExpiryPolicyMigrationTest extends QueueTestCase
         }
 
         DB::table('personal_access_tokens')->update(['expiry_policy' => AccessTokenLifetime::MOBILE_POLICY]);
+        $markedRows = DB::table('personal_access_tokens')->orderBy('id')->get()->map(static fn (object $row): array => (array) $row)->all();
+        $migration->up();
+        $migration->up();
+        $this->assertSame($markedRows, DB::table('personal_access_tokens')->orderBy('id')->get()->map(static fn (object $row): array => (array) $row)->all());
+        $this->assertSame($indexes, Schema::getIndexes('personal_access_tokens'));
         $migration->down();
         $this->assertSame($before, $this->legacyRows());
+        $migration->up();
         $migration->up();
         $this->assertSame($before, $this->legacyRows());
         $this->assertSame(0, DB::table('personal_access_tokens')->whereNotNull('expiry_policy')->count());
@@ -64,6 +71,42 @@ final class TokenExpiryPolicyMigrationTest extends QueueTestCase
             $this->app['auth']->forgetGuards();
             $this->withToken($plain)->postJson('/api/v1/auth/user')->assertUnauthorized();
         }
+    }
+
+    #[Test]
+    public function actual_schema_changes_use_a_local_timeout_which_rollback_does_not_leak(): void
+    {
+        $this->assertSame('pgsql', DB::getDriverName());
+        $level = DB::transactionLevel();
+        $this->assertGreaterThan(0, $level);
+        $previous = DB::selectOne('SHOW lock_timeout')->lock_timeout;
+        $migration = require database_path('migrations/2026_12_05_100000_add_expiry_policy_to_personal_access_tokens.php');
+        $this->assertTrue($migration->withinTransaction);
+
+        DB::beginTransaction();
+        try {
+            DB::statement("SET LOCAL lock_timeout = '13s'");
+            $migration->down();
+            $this->assertFalse(Schema::hasColumn('personal_access_tokens', 'expiry_policy'));
+            $this->assertSame('5s', DB::selectOne('SHOW lock_timeout')->lock_timeout);
+
+            DB::statement("SET LOCAL lock_timeout = '13s'");
+            $migration->down();
+            $this->assertSame('13s', DB::selectOne('SHOW lock_timeout')->lock_timeout, 'An already absent column must return before changing transaction settings.');
+            $migration->up();
+            $this->assertTrue(Schema::hasColumn('personal_access_tokens', 'expiry_policy'));
+            $this->assertSame('5s', DB::selectOne('SHOW lock_timeout')->lock_timeout);
+
+            DB::statement("SET LOCAL lock_timeout = '13s'");
+            $migration->up();
+            $this->assertSame('13s', DB::selectOne('SHOW lock_timeout')->lock_timeout, 'An existing column must return before changing transaction settings.');
+        } finally {
+            DB::rollBack($level);
+        }
+
+        $this->assertSame($level, DB::transactionLevel());
+        $this->assertTrue(Schema::hasColumn('personal_access_tokens', 'expiry_policy'));
+        $this->assertSame($previous, DB::selectOne('SHOW lock_timeout')->lock_timeout);
     }
 
     private function legacyRows(): array

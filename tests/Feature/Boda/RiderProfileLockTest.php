@@ -63,6 +63,8 @@ final class RiderProfileLockTest extends QueueTestCase
         return [
             'given name' => [['firstname' => 'Changed']],
             'family name' => [['lastname' => 'Changed']],
+            'malformed given name' => [['firstname' => ['John']]],
+            'malformed family name' => [['lastname' => ['Mwangi']]],
             'phone' => [['phone' => '0722111222']],
             'clear phone' => [['phone' => null]],
             'malformed phone' => [['phone' => ['0722111222']]],
@@ -143,6 +145,95 @@ final class RiderProfileLockTest extends QueueTestCase
         $this->assertSame('0712345678', $holder->fresh()->phone);
         $this->assertSame('254712345678', $user->fresh()->phone);
         $this->assertDatabaseMissing('audit_logs', ['action' => 'passenger.phone_released']);
+    }
+
+    public static function boundaryWhitespaceNames(): array
+    {
+        return [
+            'given name trailing space' => [['firstname' => 'John ', 'lastname' => 'Mwangi']],
+            'family name boundary whitespace' => [['firstname' => 'John', 'lastname' => ' Mwangi ']],
+        ];
+    }
+
+    #[Test]
+    #[DataProvider('boundaryWhitespaceNames')]
+    public function trimmed_resubmissions_preserve_reviewed_names_in_the_update_endpoint(array $names): void
+    {
+        $user = $this->makeRider()->user;
+        $user->forceFill($names)->save();
+        $original = $this->profileAttributes($user->fresh());
+        Sanctum::actingAs($user);
+
+        $this->postJson(self::BASE.'/update', array_map('trim', $names))
+            ->assertOk()->assertExactJson([
+                'success' => 'Profile updated',
+                'user' => $user->only(['id', 'firstname', 'lastname', 'email', 'phone']),
+            ]);
+
+        $this->assertSame($original, $this->profileAttributes($user->fresh()));
+        $this->assertDatabaseMissing('audit_logs', ['action' => 'passenger.phone_released']);
+    }
+
+    #[Test]
+    #[DataProvider('boundaryWhitespaceNames')]
+    public function trimmed_resubmissions_allow_other_edits_without_rewriting_reviewed_names(array $names): void
+    {
+        $female = Gender::firstOrCreate(['name' => 'Female'], ['status' => true]);
+        $user = $this->makeRider()->user;
+        $user->forceFill($names)->save();
+        $originalPhone = $user->phone;
+        Sanctum::actingAs($user);
+
+        $this->postJson(self::BASE.'/edit', array_replace($this->legacyBody($user), array_map('trim', $names)))
+            ->assertOk()->assertExactJson(['success' => 'Profile Update successfully!']);
+
+        $fresh = $user->fresh();
+        $this->assertSame('1992-02-02', $fresh->dob);
+        $this->assertSame((int) $female->id, (int) $fresh->gender_id);
+        $this->assertSame($names['firstname'], $fresh->firstname);
+        $this->assertSame($names['lastname'], $fresh->lastname);
+        $this->assertSame($originalPhone, $fresh->phone);
+    }
+
+    public static function internalWhitespaceChanges(): array
+    {
+        return [
+            'update given name' => ['update', 'firstname'],
+            'update family name' => ['update', 'lastname'],
+            'edit given name' => ['edit', 'firstname'],
+            'edit family name' => ['edit', 'lastname'],
+        ];
+    }
+
+    #[Test]
+    public function null_resubmissions_of_empty_reviewed_names_are_no_ops(): void
+    {
+        $user = $this->makeRider()->user;
+        $user->forceFill(['firstname' => '', 'lastname' => ''])->save();
+        $original = $this->profileAttributes($user->fresh());
+        Sanctum::actingAs($user);
+
+        $this->postJson(self::BASE.'/update', ['firstname' => null, 'lastname' => null])
+            ->assertOk()->assertJsonPath('user.firstname', '')->assertJsonPath('user.lastname', '');
+
+        $this->assertSame($original, $this->profileAttributes($user->fresh()));
+    }
+
+    #[Test]
+    #[DataProvider('internalWhitespaceChanges')]
+    public function internal_name_whitespace_is_still_an_identity_change(string $endpoint, string $field): void
+    {
+        $user = $this->makeRider()->user;
+        $user->forceFill([$field => 'John Paul'])->save();
+        $original = $this->profileAttributes($user->fresh());
+        Sanctum::actingAs($user);
+        $body = $endpoint === 'edit' ? $this->legacyBody($user) : [];
+        $body[$field] = 'John  Paul';
+
+        $this->postJson(self::BASE.'/'.$endpoint, $body)
+            ->assertStatus(409)->assertJsonPath('reason', 'rider_profile_locked');
+
+        $this->assertSame($original, $this->profileAttributes($user->fresh()));
     }
 
     #[Test]

@@ -58,7 +58,7 @@ final class RiderIntroTest extends QueueTestCase
     }
 
     #[Test]
-    public function authentication_and_an_own_brand_rider_are_required(): void
+    public function authentication_and_an_owned_rider_are_required(): void
     {
         $this->postJson(self::BASE.'/intro/seen')->assertUnauthorized();
         $application = app(Applications::class)->firstOrCreate('testing', '0798765432');
@@ -69,26 +69,27 @@ final class RiderIntroTest extends QueueTestCase
         $this->postJson(self::BASE.'/intro/seen')->assertForbidden()->assertJsonPath('reason', 'not_a_rider');
         $this->getJson(self::BASE.'/me')->assertOk()->assertJsonPath('intro_seen_at', null);
 
-        $otherBrand = $this->makeRider(attrs: ['brand' => 'other']);
-        Sanctum::actingAs($otherBrand->user);
-        $this->postJson(self::BASE.'/intro/seen')->assertForbidden()->assertJsonPath('reason', 'not_a_rider');
-        $this->assertNull($otherBrand->refresh()->intro_seen_at);
     }
 
     #[Test]
-    public function missing_brand_context_fails_closed_without_changing_legacy_resolver(): void
+    public function acknowledgement_uses_the_same_owner_lookup_as_the_existing_rider_resolver(): void
     {
         $rider = $this->makeRider();
         Sanctum::actingAs($rider->user);
         Context::forget('brand');
+        [$resolved, $error] = RiderController::resolveRider();
+        $this->assertNull($error);
+        $this->assertSame($rider->id, $resolved->id);
+
         $response = app(RiderController::class)->introSeen();
-        $this->assertSame(403, $response->getStatusCode());
-        $this->assertSame('not_a_rider', $response->getData(true)['reason']);
-        $this->assertNull($rider->refresh()->intro_seen_at);
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame(['intro_seen_at' => now()->utc()->toIso8601String()], $response->getData(true));
+        $this->assertNotNull($rider->refresh()->intro_seen_at);
     }
 
     #[Test]
-    public function idempotency_replays_cannot_bypass_the_current_brand_guard_in_either_order(): void
+    #[DataProvider('brandOrders')]
+    public function idempotency_retries_across_brands_preserve_the_same_owned_rider_timestamp(string $firstBrand, string $secondBrand): void
     {
         config(['brands.other' => [
             'name' => 'Other', 'connection' => config('database.default'),
@@ -97,19 +98,51 @@ final class RiderIntroTest extends QueueTestCase
         $this->app->forgetInstance(BrandRegistry::class);
         $rider = $this->makeRider();
         Sanctum::actingAs($rider->user);
-        $this->withHeaders(['X-App-Key' => 'testing-app-key', 'Idempotency-Key' => 'own-then-other'])
+        $this->withHeaders(['X-App-Key' => $firstBrand.'-app-key', 'Idempotency-Key' => 'intro-across-brands'])
             ->postJson(self::BASE.'/intro/seen')->assertOk();
         $instant = $rider->refresh()->intro_seen_at->utc()->toIso8601String();
-        $this->withHeader('X-App-Key', 'other-app-key')->postJson(self::BASE.'/intro/seen')
-            ->assertForbidden()->assertJsonPath('reason', 'not_a_rider');
-        $this->withHeader('X-App-Key', 'testing-app-key')->postJson(self::BASE.'/intro/seen')
+        $updatedAt = $rider->updated_at->toIso8601String();
+        $this->travel(90)->seconds();
+        $this->withHeader('X-App-Key', $secondBrand.'-app-key')->postJson(self::BASE.'/intro/seen')
             ->assertOk()->assertExactJson(['intro_seen_at' => $instant]);
-
-        $this->withHeaders(['X-App-Key' => 'other-app-key', 'Idempotency-Key' => 'other-then-own'])
-            ->postJson(self::BASE.'/intro/seen')->assertForbidden()->assertJsonPath('reason', 'not_a_rider');
-        $this->withHeader('X-App-Key', 'testing-app-key')->postJson(self::BASE.'/intro/seen')
+        $this->withHeader('X-App-Key', $firstBrand.'-app-key')->postJson(self::BASE.'/intro/seen')
             ->assertOk()->assertExactJson(['intro_seen_at' => $instant]);
         $this->assertSame($instant, $rider->refresh()->intro_seen_at->utc()->toIso8601String());
+        $this->assertSame($updatedAt, $rider->updated_at->toIso8601String());
+        $this->assertSame('testing', $rider->brand);
+    }
+
+    public static function brandOrders(): array
+    {
+        return ['stored brand first' => ['testing', 'other'], 'other brand first' => ['other', 'testing']];
+    }
+
+    #[Test]
+    public function a_rider_stored_under_another_brand_can_acknowledge_and_go_online_with_the_intro_gate(): void
+    {
+        config(['boda.require_intro' => true]);
+        $mine = $this->makeRider(attrs: ['brand' => 'other']);
+        $otherUser = $this->makeRider();
+        Sanctum::actingAs($mine->user);
+        $this->getJson(self::BASE.'/me')->assertOk()->assertJsonPath('rider.id', $mine->id)
+            ->assertJsonPath('intro_seen_at', null)->assertJsonPath('ready_to_ride', true);
+        $this->postJson(self::BASE.'/online', ['latitude' => -1.28, 'longitude' => 36.82])
+            ->assertForbidden()->assertJsonPath('reason', 'intro_not_seen');
+        $this->assertSame(0, BodaRiderPresence::count());
+
+        $instant = now()->utc()->toIso8601String();
+        $this->postJson(self::BASE.'/intro/seen', [
+            'rider_id' => $otherUser->id, 'user_id' => $otherUser->user_id, 'brand' => 'testing',
+        ])->assertOk()->assertExactJson(['intro_seen_at' => $instant]);
+        $this->assertSame('other', $mine->refresh()->brand);
+        $this->assertNull($otherUser->refresh()->intro_seen_at);
+        $this->getJson(self::BASE.'/me')->assertOk()->assertJsonPath('rider.id', $mine->id)
+            ->assertJsonPath('intro_seen_at', $instant);
+        $this->postJson(self::BASE.'/online', ['latitude' => -1.28, 'longitude' => 36.82])
+            ->assertOk()->assertJsonPath('rider.id', $mine->id)->assertJsonPath('rider.online', true);
+        $this->assertTrue((bool) BodaRiderPresence::findOrFail($mine->id)->online);
+        $this->assertNull(BodaRiderPresence::find($otherUser->id));
+        Http::assertNothingSent();
     }
 
     #[Test]

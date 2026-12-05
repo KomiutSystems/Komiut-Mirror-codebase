@@ -39,6 +39,7 @@ class ProfileAPIController extends Controller
         // user — never trust the client-supplied id (that let anyone edit anyone
         // else's profile). Mirrors the fix already shipped in the web
         // ProfileController::editProfile.
+        $isRider = false;
         if ($request->crew_id > 0) {
             $user = Crew::find($request->crew_id);
             if ($user == null || $user->user_id !== auth()->id()) {
@@ -51,8 +52,11 @@ class ProfileAPIController extends Controller
                 && (! is_scalar($phone) || Phone::normalise((string) $phone) === null
                     || Phone::normalise((string) $phone) !== Phone::normalise($user->phone));
 
-            if (BodaRider::where('user_id', $user->id)->exists()
-                && ($request->firstname !== $user->firstname || $request->lastname !== $user->lastname || $phoneChanged)) {
+            $isRider = BodaRider::where('user_id', $user->id)->exists();
+            if ($isRider
+                && (trim((string) $request->firstname) !== trim((string) $user->firstname)
+                    || trim((string) $request->lastname) !== trim((string) $user->lastname)
+                    || $phoneChanged)) {
                 return response()->json(['error' => 'Rider identity changes require support.', 'reason' => 'rider_profile_locked'], 409);
             }
 
@@ -62,8 +66,10 @@ class ProfileAPIController extends Controller
                 $user->gender_id = $gender->id;
             }
         }
-        $user->firstname = $request->firstname;
-        $user->lastname = $request->lastname;
+        if (! $isRider) {
+            $user->firstname = $request->firstname;
+            $user->lastname = $request->lastname;
+        }
 
         // $user->phone = $request->phone;
         if ($user->save()) {
