@@ -760,9 +760,10 @@ final class Dispatcher
             if ($user === null) {
                 return;
             }
+            // The stored copy is the push's English, so the two never drift.
             $this->notifications->dispatch(
-                $user, NotificationType::Ride, 'You are offline',
-                "You missed {$missed} ride offers in a row, so we took you offline. Go online again when you are ready.",
+                $user, NotificationType::Ride, __('notifications.boda.offline.title', [], 'en'),
+                __('notifications.boda.offline.'.$reason, ['count' => $missed], 'en'),
                 null, null, ['database', 'fcm'],
                 titleKey: 'notifications.boda.offline.title',
                 messageKey: 'notifications.boda.offline.'.$reason,

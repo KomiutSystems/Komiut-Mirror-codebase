@@ -298,6 +298,9 @@ final class RedisPresenceTest extends QueueTestCase
         // The rider's own offline, while already offline, clears it.
         $this->presence()->goOffline($rider);
         $this->assertNull(BodaRiderPresence::findOrFail($rider->id)->offline_reason);
+        // A server reason never lands on a rider who was already offline.
+        $this->presence()->goOffline($rider, 'not_ready_to_ride');
+        $this->assertNull(BodaRiderPresence::findOrFail($rider->id)->offline_reason);
         $this->assertFalse($this->onMap($rider));
         $p = BodaRiderPresence::findOrFail($rider->id);
         $this->assertFalse($p->online);

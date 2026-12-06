@@ -25,7 +25,10 @@ final class DatabasePresenceIndex implements PresenceIndex
 
     public function goOffline(BodaRider $rider, ?string $reason = null): void
     {
-        BodaRiderPresence::where('rider_id', $rider->id)->update(['online' => false, 'online_since' => null, 'offline_reason' => $reason, 'updated_at' => now()]);
+        BodaRiderPresence::where('rider_id', $rider->id)
+            // A server reason only for a rider the server takes offline now, as on Redis.
+            ->when($reason !== null, fn ($q) => $q->where('online', true))
+            ->update(['online' => false, 'online_since' => null, 'offline_reason' => $reason, 'updated_at' => now()]);
     }
 
     public function ping(BodaRider $rider, float $lat, float $lng, CarbonInterface $at, ?CarbonInterface $fixedAt): PingResult

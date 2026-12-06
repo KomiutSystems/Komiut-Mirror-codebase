@@ -136,7 +136,8 @@ final class DispatchOrderTest extends QueueTestCase
         $this->assertNull($presence->online_since);
         Notification::assertSentTo($rider->user, PlatformNotification::class, fn (PlatformNotification $n): bool => $n->push?->type === 'rider_offline'
             && $n->push->data === ['reason' => 'missed_offers'] && $n->push->audience === 'rider'
-            && $n->referenceId === null && $n->messageKey === 'notifications.boda.offline.missed_offers');
+            && $n->referenceId === null && $n->messageKey === 'notifications.boda.offline.missed_offers'
+            && $n->title === 'We took you offline' && $n->message === "You missed 3 trip requests in a row. Go online again when you're ready.");
         $this->assertSame('We took you offline', __('notifications.boda.offline.title', [], 'en'));
         $this->assertSame("You missed 3 trip requests in a row. Go online again when you're ready.", __('notifications.boda.offline.missed_offers', ['count' => 3], 'en'));
         $this->assertSame('Tumekuondoa mtandaoni', __('notifications.boda.offline.title', [], 'sw'));
@@ -157,6 +158,9 @@ final class DispatchOrderTest extends QueueTestCase
             ->assertJsonPath('rider.offline_reason', 'missed_offers');
 
         $this->postJson('/api/v1/auth/boda/rider/offline')->assertOk();
+        $this->getJson('/api/v1/auth/boda/rider/me')->assertJsonPath('rider.offline_reason', null);
+        // Suspending a rider already offline doesn't claim the server took them offline.
+        app(Presence::class)->goOffline($rider, 'not_ready_to_ride');
         $this->getJson('/api/v1/auth/boda/rider/me')->assertJsonPath('rider.offline_reason', null);
 
         $lat = $this->pickupLat + 0.3 / 111.195;
