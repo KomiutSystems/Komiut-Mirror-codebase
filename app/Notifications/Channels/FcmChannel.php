@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace App\Notifications\Channels;
 
+use App\Jobs\SendDevicePush;
 use App\Models\FirebaseToken;
+use App\Notifications\PlatformNotification;
+use App\Services\Notifications\DeviceRegistrations;
 use App\Services\Notifications\FcmSender;
 use Illuminate\Notifications\Notification;
 
@@ -15,9 +18,7 @@ use Illuminate\Notifications\Notification;
  */
 class FcmChannel
 {
-    public function __construct(private readonly FcmSender $sender)
-    {
-    }
+    public function __construct(private readonly FcmSender $sender) {}
 
     public function send(object $notifiable, Notification $notification): void
     {
@@ -27,6 +28,17 @@ class FcmChannel
 
         $payload = $notification->toFcm($notifiable);
         $userId = $notifiable->getKey();
+
+        if ($notification instanceof PlatformNotification && $notification->push !== null) {
+            if (! $notification->shouldSend($notifiable, self::class)) {
+                return;
+            }
+            foreach (app(DeviceRegistrations::class)->forRecipient((int) $userId, $notification->push->audience) as $device) {
+                SendDevicePush::dispatch((int) $userId, (int) $device->id, (string) $device->firebase_token, $notification);
+            }
+
+            return;
+        }
 
         // Token AND locale: one person may carry an English phone and a Swahili
         // one, and each gets its own language.

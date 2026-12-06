@@ -10,6 +10,7 @@ use App\Events\Boda\BodaRiderMoved;
 use App\Models\Boda\BodaRideOffer;
 use App\Models\Boda\BodaRider;
 use App\Models\Boda\BodaRiderPresence;
+use App\Services\Tracing\TraceSink;
 use Carbon\CarbonInterface;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Cache;
@@ -43,9 +44,10 @@ final class Presence
         return $this->run('online', fn (PresenceIndex $i): PingResult => $i->goOnline($rider, $lat, $lng, now()))->presence;
     }
 
-    public function goOffline(BodaRider $rider): void
+    /** $reason: no_location, not_ready_to_ride, rest_required or missed_offers; null when the rider chose to. */
+    public function goOffline(BodaRider $rider, ?string $reason = null): void
     {
-        $this->run('offline', fn (PresenceIndex $i) => $i->goOffline($rider));
+        $this->run('offline', fn (PresenceIndex $i) => $i->goOffline($rider, $reason));
     }
 
     /** A position fix. Does not change online; a future fix is capped at now. */
@@ -59,10 +61,20 @@ final class Presence
      * is written and, on a ride, broadcast. On Redis this touches Postgres at
      * most once a persist interval.
      */
-    public function report(BodaRider $rider, float $lat, float $lng, ?CarbonInterface $fixedAt = null): PingResult
+    public function report(BodaRider $rider, float $lat, float $lng, ?CarbonInterface $fixedAt = null, ?float $accuracy = null, ?float $speed = null): PingResult
     {
         $r = $this->run('ping', fn (PresenceIndex $i): PingResult => $i->ping($rider, $lat, $lng, $this->capped($fixedAt), $fixedAt));
         if ($r->accepted) {
+            app(TraceSink::class)->push('boda', [
+                'i' => (int) $rider->id,
+                't' => $r->presence->recorded_at->getTimestampMs(),
+                'la' => $r->presence->latitude,
+                'lo' => $r->presence->longitude,
+                's' => $speed,
+                'h' => $r->presence->heading,
+                'a' => $accuracy,
+                'd' => $r->rideId,
+            ]);
             $this->broadcast($r->rideId, $r->presence);
         }
 

@@ -9,7 +9,10 @@ use Illuminate\Support\Facades\Context;
 class FirebaseToken extends Model
 {
     use HasFactory;
-    protected $fillable = ["firebase_token", "platform", "device_id", "user_id", "locale", "brand"];
+
+    protected $fillable = ['firebase_token', 'platform', 'device_id', 'user_id', 'locale', 'brand'];
+
+    protected $hidden = ['registration_key'];
 
     /**
      * Stamped with the app that registers the token, on every save -- a token
@@ -25,7 +28,8 @@ class FirebaseToken extends Model
         });
     }
 
-    public function user(){
+    public function user()
+    {
         return $this->belongsTo(User::class);
     }
 }

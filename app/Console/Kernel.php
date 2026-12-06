@@ -128,6 +128,10 @@ class Kernel extends ConsoleKernel
         // enough while the payments behind it are still traceable.
         $schedule->command('wallet:reconcile --quiet-when-clean')->dailyAt('00:10')->withoutOverlapping()->onOneServer();
 
+        // Dates boda charges written by a host still on pre-day-account code, then
+        // checks day accounts against the ledger. Idempotent; cheap with no undated rows.
+        $schedule->command('boda:reconcile-days --backfill')->hourly()->withoutOverlapping()->onOneServer();
+
         // Accrue what the SACCOs are owed, once the business day has closed.
         // 03:30 EAT (00:30 UTC) -- after the 03:00 boundary so the day it sweeps
         // is complete, and after wallet:reconcile at 03:10 so a day that does
@@ -145,6 +149,9 @@ class Kernel extends ConsoleKernel
         $schedule->command('bookings:release-expired')->everyMinute()->withoutOverlapping()->onOneServer();
         // Boda: advance stalled dispatch, end stale searches, offline silent riders, cancel abandoned rides.
         $schedule->command('boda:sweep')->everyMinute()->withoutOverlapping()->onOneServer();
+        $schedule->command('boda:recover-offer-withdrawals')->everyMinute()->withoutOverlapping(1)->onOneServer();
+        $schedule->command('tracing:flush')->everyMinute()->withoutOverlapping()->onOneServer()
+            ->when(fn () => (bool) config('tracing.enabled', false));
         // Boda onboarding retention: stale applications, decided ID images, dead tokens and codes. 04:20 EAT.
         $schedule->command('boda:purge-applications')->dailyAt('01:20')->withoutOverlapping()->onOneServer();
         // A not-boarded refund that failed mid-request (ledger error, a deploy
@@ -244,6 +251,12 @@ class Kernel extends ConsoleKernel
         $schedule->command('team:sync-auto-cards')->hourlyAt(25)->withoutOverlapping()->onOneServer();
 
         $schedule->command('platform:check-queue-backlog')->everyFiveMinutes()->withoutOverlapping()->onOneServer();
+        // Separate pending-age warning for expiring offers. Provider/job timeouts
+        // bound reserved work; this check cannot establish handset delivery.
+        $schedule->command('platform:check-queue-backlog --urgent')
+            ->everyTenSeconds()->withoutOverlapping(1)->onOneServer();
+        $schedule->command('notifications:prune-push-receipts')
+            ->dailyAt('04:20')->withoutOverlapping()->onOneServer();
         $schedule->command('platform:health-check')->everyMinute()->withoutOverlapping()->onOneServer();
         $schedule->command('platform:check-tls')->dailyAt('03:00')->withoutOverlapping()->onOneServer();
 

@@ -47,6 +47,8 @@ class VehicleLocationController extends Controller
      *   run: no bus (school buses too) broadcasts without a route. Example: 1973
      * @bodyParam latitude number required Current latitude. Example: -1.2833
      * @bodyParam longitude number required Current longitude. Example: 36.8167
+     * @bodyParam accuracy number GPS accuracy in metres (0-5000). Example: 8
+     * @bodyParam speed number GPS speed in km/h (0-200). Example: 22
      *
      * @response 202 {"status": "broadcasting", "heading": 74, "queue_id": 7, "live": true, "bookable": true, "reason": null, "message": null}
      * @response 422 {"error": "Choose the route you are driving to go live.", "reason": "route_required"}
@@ -61,6 +63,8 @@ class VehicleLocationController extends Controller
             'route_id' => 'sometimes|integer|min:1|exists:routes,id',
             'latitude' => 'required|numeric|between:-90,90',
             'longitude' => 'required|numeric|between:-180,180',
+            'accuracy' => 'nullable|numeric|between:0,5000',
+            'speed' => 'nullable|numeric|between:0,200',
             // When the phone's GPS actually produced this fix. Optional, but
             // send it: "live" is judged from THIS, not from when the ping
             // arrived, so a heartbeat re-sending a two-hour-old fix does not
@@ -136,6 +140,7 @@ class VehicleLocationController extends Controller
             $request->filled('route_id') ? (int) $request->route_id : null,
             (int) auth()->id(),
             $request->filled('fixed_at') ? Carbon::parse((string) $request->fixed_at) : null,
+            $request->filled('accuracy') ? (float) $request->input('accuracy') : null,
         );
 
         // "Your bus is arriving" for paid passengers it is now near. Never at

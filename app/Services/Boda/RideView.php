@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Boda;
 
+use App\Enums\Boda\OfferStatus;
 use App\Enums\Boda\RideStatus;
 use App\Models\Boda\BodaRide;
 use App\Models\Boda\BodaRideOffer;
@@ -35,9 +36,13 @@ final class RideView
         $passenger = $ride->relationLoaded('passenger') ? $ride->passenger : $ride->passenger()->first();
         $assigned = $ride->rider_id !== null;
 
+        // Charged once completed; while the trip is live, the ceiling frozen at accept.
+        $commission = $ride->commission ?? ($status->isActiveForRider() ? $ride->commission_ceiling : null);
+
         return self::base($ride) + [
             'can_cancel' => $assigned && $status->riderCanCancel(),
-            'commission' => $ride->commission,
+            'commission' => $commission,
+            'kept' => self::kept($ride, $commission),
             'passenger' => $assigned && $passenger !== null ? [
                 'name' => self::name($passenger),
                 // Phone only while the trip is live: no contact after it ends.
@@ -67,10 +72,30 @@ final class RideView
             'distance_km' => (float) $ride->distance_km,
             'duration_minutes' => (int) $ride->duration_minutes,
             'distance_to_pickup_km' => (float) $offer->distance_km,
+            // Against today's cap when offered; null on offers made before this was recorded.
+            'commission' => $offer->commission,
+            'kept' => self::kept($ride, $offer->commission),
             'offered_at' => self::time($offer->offered_at),
             'expires_at' => self::time($offer->expires_at),
             'seconds_left' => max(0, (int) now()->diffInSeconds($offer->expires_at, false)),
         ];
+    }
+
+    /** Late taps can show expiry before the sweep, without mutating the offer or dispatch. */
+    public static function historicalOffer(BodaRideOffer $offer): array
+    {
+        $view = self::offer($offer);
+        $pending = $offer->status === OfferStatus::Pending;
+        if ($pending && $offer->expires_at->lt(now())) {
+            $view['status'] = OfferStatus::Expired->value;
+        }
+        if (! $pending || $view['status'] === OfferStatus::Expired->value) {
+            $view['seconds_left'] = 0;
+        }
+        $view['offered_at'] = $offer->offered_at?->copy()->utc()->toIso8601String();
+        $view['expires_at'] = $offer->expires_at?->copy()->utc()->toIso8601String();
+
+        return $view;
     }
 
     /**
@@ -96,6 +121,8 @@ final class RideView
             'longitude' => $presence?->longitude,
             'recorded_at' => self::time($presence?->recorded_at),
             'approved_at' => self::time($rider->approved_at),
+            // Why the server last took the rider offline; null once they go online or offline themselves.
+            'offline_reason' => ($presence?->online ?? false) ? null : $presence?->offline_reason,
         ];
     }
 
@@ -164,6 +191,12 @@ final class RideView
     private static function name(User $user): string
     {
         return trim(($user->firstname ?? '').' '.($user->lastname ?? '')) ?: (string) ($user->name ?? '');
+    }
+
+    /** The fare less commission, or null while there is no commission figure. */
+    private static function kept(BodaRide $ride, ?float $commission): ?float
+    {
+        return $commission === null ? null : round((float) $ride->fare - $commission, 2);
     }
 
     private static function time(?CarbonInterface $t): ?string

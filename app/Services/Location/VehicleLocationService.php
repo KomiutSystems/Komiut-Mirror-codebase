@@ -11,6 +11,7 @@ use App\Models\Vehicle;
 use App\Models\VehicleLocation;
 use App\Services\Booking\LiveRun;
 use App\Services\School\SchoolBuses;
+use App\Services\Tracing\TraceSink;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -38,7 +39,7 @@ final class VehicleLocationService
      * route never comes from a stage queue, and a bus pinging with no route
      * and no run is on the map but offered to nobody.
      */
-    public function update(int $vehicleId, float $latitude, float $longitude, ?Queue $queue = null, ?int $routeId = null, ?int $driverId = null, ?CarbonInterface $fixedAt = null): VehicleLocation
+    public function update(int $vehicleId, float $latitude, float $longitude, ?Queue $queue = null, ?int $routeId = null, ?int $driverId = null, ?CarbonInterface $fixedAt = null, ?float $accuracy = null): VehicleLocation
     {
         // recorded_at is WHEN THE FIX WAS TAKEN, when the phone says so. It
         // used to be the arrival time of the ping, which made a heartbeat
@@ -81,6 +82,17 @@ final class VehicleLocationService
                 'recorded_at' => $recordedAt,
             ],
         );
+
+        app(TraceSink::class)->push('matatu', [
+            'i' => $vehicleId,
+            't' => $location->recorded_at->getTimestampMs(),
+            'la' => $location->latitude,
+            'lo' => $location->longitude,
+            's' => $location->speed_kmh,
+            'h' => $location->heading,
+            'a' => $accuracy,
+            'r' => $location->route_id === null ? null : (int) $location->route_id,
+        ]);
 
         $plate = Vehicle::withoutGlobalScopes()->whereKey($vehicleId)->value('plate');
         VehicleMoved::dispatch($location, $plate);

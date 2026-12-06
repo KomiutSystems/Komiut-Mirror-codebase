@@ -30,7 +30,7 @@ echo "=== ECR login ($REGISTRY) ==="
 aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$REGISTRY"
 
 echo "=== pull image $IMAGE ==="
-$COMPOSE pull app worker scheduler reverb
+$COMPOSE pull app worker urgent-worker scheduler reverb
 
 echo "=== ensure infra is up ==="
 $COMPOSE up -d db redis

@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Redis;
 use PHPUnit\Framework\Attributes\Test;
+use Tests\Concerns\UsesTracingRedis;
 use Tests\Feature\Queues\QueueTestCase;
 
 /**
@@ -21,6 +22,7 @@ use Tests\Feature\Queues\QueueTestCase;
 final class PresenceBenchTest extends QueueTestCase
 {
     use BodaFixtures;
+    use UsesTracingRedis;
 
     protected function setUp(): void
     {
@@ -68,6 +70,30 @@ final class PresenceBenchTest extends QueueTestCase
 
         fwrite(STDERR, "\n".implode("\n", $report)."\n");
         $this->assertTrue(true);
+    }
+
+    #[Test]
+    public function tracing_adds_at_most_point_three_ms_to_the_median_ping(): void
+    {
+        $this->useTracingRedis();
+        $presence = app(Presence::class);
+        $rider = $this->makeRider();
+        $presence->goOnline($rider, $this->pickupLat, $this->pickupLng);
+        $ping = fn () => $presence->report($rider, $this->pickupLat, $this->pickupLng, now(), 8.0, 0.0);
+
+        config(['tracing.enabled' => true]);
+        $on = $this->time(1000, $ping);
+        $this->assertSame(1001, $this->traceRaw('LLEN', 'trace:buf:boda'));
+
+        config(['tracing.enabled' => false]);
+        $off = $this->time(1000, $ping);
+        $this->assertSame(1001, $this->traceRaw('LLEN', 'trace:buf:boda'));
+        $delta = [$on[0] - $off[0], $on[1] - $off[1]];
+        fwrite(STDERR, sprintf(
+            "\nTrace ping (%s), 1000 identical fixes: on p50 %.3f p95 %.3f ms; off p50 %.3f p95 %.3f ms; delta p50 %.3f p95 %.3f ms\n",
+            config('database.redis.client'), ...$on, ...$off, ...$delta,
+        ));
+        $this->assertLessThanOrEqual(0.3, $delta[0], 'Trace push exceeds the 0.3 ms median ping budget.');
     }
 
     /** @return array{0: float, 1: float} p50, p95 in ms */

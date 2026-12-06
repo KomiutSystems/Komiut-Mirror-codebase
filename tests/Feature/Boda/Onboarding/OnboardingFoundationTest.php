@@ -83,7 +83,15 @@ final class OnboardingFoundationTest extends QueueTestCase
         $en = ApplicationView::forApplicant($a->fresh(), 'en');
         $sw = ApplicationView::forApplicant($a->fresh(), 'sw');
 
-        $this->assertSame(['id', 'status', 'phone', 'plate', 'colour', 'items', 'ready_to_ride'], array_keys($en));
+        $this->assertSame([
+            'id', 'status', 'phone', 'plate', 'colour', 'items', 'ready_to_ride',
+            'terms_accepted', 'safety_gear', 'terms_version', 'terms_url', 'accepted_terms_version',
+        ], array_keys($en));
+        $this->assertFalse($en['terms_accepted']);
+        $this->assertFalse($en['safety_gear']);
+        $this->assertNull($en['terms_version']);
+        $this->assertNull($en['terms_url']);
+        $this->assertNull($en['accepted_terms_version']);
         $this->assertSame('0712345678', $en['phone']);
         $this->assertSame('KMFA 123A', $en['plate']);
         $this->assertSame(['face', 'plate', 'bike', 'id_front', 'licence', 'insurance'], array_column($en['items'], 'key'));

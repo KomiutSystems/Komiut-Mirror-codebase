@@ -6,6 +6,7 @@ namespace App\Http\Controllers\APIs\Notifications;
 
 use App\Http\Controllers\Controller;
 use App\Models\FirebaseToken;
+use App\Services\Notifications\DeviceRegistrations;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
@@ -34,28 +35,28 @@ class DeviceController extends Controller
      *
      * @bodyParam token string required The FCM registration token. Example: fabc123...
      * @bodyParam platform string The device platform. Example: ANDROID
+     * @bodyParam role string passenger or rider; rider requires an owned rider profile. Example: rider
+     * @bodyParam device_id string Optional install identifier also sent to logout. Example: handset-1
      *
      * @response 200 {"success": true}
      */
-    public function register(Request $request): JsonResponse
+    public function register(Request $request, DeviceRegistrations $devices): JsonResponse
     {
         $data = Validator::make($request->all(), [
-            'token' => 'required|string',
+            'token' => 'required|string|max:255',
             'platform' => 'nullable|string|max:20',
             // The language this phone shows, so its pushes can match it. Crew
             // may switch at any time, which is why this stays an upsert by
             // token rather than a separate call.
             'locale' => 'nullable|string|in:en,sw',
+            'role' => 'sometimes|nullable|string|in:passenger,rider',
+            'device_id' => 'sometimes|nullable|string|max:255',
         ])->validate();
 
-        FirebaseToken::updateOrCreate(
-            ['firebase_token' => $data['token']],
-            [
-                'user_id' => $request->user()->id,
-                'platform' => $data['platform'] ?? null,
-                'locale' => $data['locale'] ?? 'en',
-            ],
-        );
+        $devices->register($request->user(), $data['token'], array_replace($data, [
+            'platform' => $data['platform'] ?? null,
+            'locale' => $data['locale'] ?? 'en',
+        ]));
 
         return response()->json(['success' => true]);
     }

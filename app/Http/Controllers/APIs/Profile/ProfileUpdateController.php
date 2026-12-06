@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\APIs\Profile;
 
 use App\Http\Controllers\Controller;
+use App\Models\Boda\BodaRider;
 use App\Models\User;
 use App\Services\Platform\AuditLogger;
 use App\Support\Phone;
@@ -126,8 +127,26 @@ class ProfileUpdateController extends Controller
         /** @var User $user */
         $user = $request->user();
 
+        // Identity belongs to the reviewed rider record, even while suspended
+        // or when the account signs in through another brand's passenger app.
+        $isRider = BodaRider::where('user_id', $user->id)->exists();
+        if ($isRider) {
+            $phone = $request->input('phone');
+            $phoneChanged = $request->exists('phone') && $phone !== $user->phone
+                && (! is_scalar($phone) || Phone::normalise((string) $phone) === null
+                    || Phone::normalise((string) $phone) !== Phone::normalise($user->phone));
+
+            if (($request->exists('firstname') && (($request->input('firstname') !== null && ! is_scalar($request->input('firstname')))
+                    || trim((string) $request->input('firstname')) !== trim((string) $user->firstname)))
+                || ($request->exists('lastname') && (($request->input('lastname') !== null && ! is_scalar($request->input('lastname')))
+                    || trim((string) $request->input('lastname')) !== trim((string) $user->lastname)))
+                || $phoneChanged) {
+                return response()->json(['error' => 'Rider identity changes require support.', 'reason' => 'rider_profile_locked'], 409);
+            }
+        }
+
         // Accept any form and store the canonical local one, matching register.
-        if ($request->filled('phone')) {
+        if (! $isRider && $request->filled('phone')) {
             $canonical = Phone::normalise((string) $request->input('phone'));
             if ($canonical === null) {
                 return response()->json(['errors' => ['phone' => ['The phone must be a valid Kenyan mobile number.']]], 422);
@@ -142,7 +161,14 @@ class ProfileUpdateController extends Controller
             $this->releaseFromDormantAccount($canonical, $user);
         }
 
-        $data = Validator::make($request->all(), [
+        $input = $request->all();
+        if ($isRider) {
+            // Equivalent resubmissions are no-ops, including legacy phone
+            // spelling: do not release another row or rewrite reviewed identity.
+            unset($input['firstname'], $input['lastname'], $input['phone']);
+        }
+
+        $data = Validator::make($input, [
             'firstname' => 'sometimes|string|max:60',
             'lastname' => 'sometimes|string|max:60',
             'phone' => [

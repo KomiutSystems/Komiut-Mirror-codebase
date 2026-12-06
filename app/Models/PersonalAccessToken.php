@@ -18,6 +18,9 @@ use Laravel\Sanctum\PersonalAccessToken as SanctumPersonalAccessToken;
  */
 class PersonalAccessToken extends SanctumPersonalAccessToken
 {
+    // The lifetime marker is server-owned metadata, never token API output.
+    protected $hidden = ['token', 'expiry_policy'];
+
     /** The same granularity as TouchLastActive's users.last_active_at. */
     public const STALE_AFTER_MINUTES = 5;
 

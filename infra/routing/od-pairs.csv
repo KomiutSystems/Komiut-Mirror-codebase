@@ -1,0 +1,12 @@
+# Built 2026-12-04; Geofabrik extract 2026-12-03.
+name,from_lat,from_lng,to_lat,to_lng,expected_km
+Kencom -> Westlands,-1.2864,36.8250,-1.2676,36.8108,3.131
+CBD -> Kilimani,-1.2864,36.8250,-1.2924,36.7850,5.276
+Ngara -> Upper Hill,-1.2745,36.8315,-1.3008,36.8172,4.792
+South B -> CBD,-1.3110,36.8336,-1.2864,36.8250,4.492
+Lavington -> Yaya Centre,-1.2805,36.7704,-1.2929,36.7871,3.433
+Kasarani -> Roysambu,-1.2226,36.8970,-1.2185,36.8858,1.823
+Eastleigh -> Pangani,-1.2736,36.8492,-1.2648,36.8364,3.212
+Langata -> Karen,-1.3321,36.7668,-1.3197,36.6850,11.723
+Embakasi -> Donholm,-1.3151,36.8941,-1.2967,36.8890,2.740
+Kawangware -> Dagoretti Corner,-1.2850,36.7498,-1.3004,36.7585,2.800

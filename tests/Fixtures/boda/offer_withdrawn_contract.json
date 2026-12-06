@@ -1,0 +1,6 @@
+{
+  "event": "boda.offer.withdrawn",
+  "broadcast_keys": ["ride_id", "offer_id", "reason"],
+  "push_type": "ride_offer_withdrawn",
+  "push_data_keys": ["referenceId", "offerId", "type", "title", "body"]
+}

@@ -19,6 +19,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use LogicException;
 
 /**
  * Getting money INTO a wallet.
@@ -29,20 +30,18 @@ use Illuminate\Support\Facades\Log;
  *   ncba   NCBA Till STK on 880100. HAS NO CALLBACK -- NCBA's spec learns the
  *          outcome by querying, which is why PollNcbaStkPush exists for fares.
  *
- * Both converge on the same place: the money arrives as an ordinary C2B
- * confirmation and `settleFromConfirmation` credits the wallet. That is not a
- * simplification, it is the design -- a passenger may also simply pay the
- * paybill by hand with their wallet account number and no prompt at all, and
- * that has to work identically. So the STK half is only a convenience that
- * saves typing; the confirmation is the thing that moves money.
+ * Manual payments arrive through trusted C2B confirmations. Daraja STK
+ * callbacks and recovery queries verify their own initiation before crediting.
+ * Settlement locks the wallet, then the attempt, and commits the ledger and
+ * completion together. No provider HTTP runs under those locks.
  *
  * WHAT SETTLEMENT TRUSTS, in order:
  *   1. the shortcode the money landed on (WalletFloat -- the security gate)
  *   2. the account number on the payment (which wallet)
  *   3. the amount ACTUALLY RECEIVED, never the amount requested
  *
- * Nothing here trusts a pending top-up row for the amount. A passenger who is
- * prompted for KES 500 and sends 400 gets 400.
+ * Manual confirmations use the received amount. Verified STK uses the amount
+ * of the stored initiation, never the unauthenticated callback's amount.
  */
 final class WalletTopUpService
 {
@@ -151,17 +150,18 @@ final class WalletTopUpService
         $reference = $this->referenceFrom($response, $rail);
 
         if ($reference === null) {
-            $attempt->status = WalletTopUpStatus::Failed;
-            $attempt->failure_reason = $this->refusalFrom($response);
-            $attempt->save();
+            WalletTopUp::whereKey($attempt->id)->whereNull('wallet_transaction_id')
+                ->whereNull('rail_receipt')->where('status', '!=', WalletTopUpStatus::Completed->value)
+                ->update(['status' => WalletTopUpStatus::Failed->value, 'failure_reason' => $this->refusalFrom($response)]);
 
-            return $attempt;
+            return $attempt->refresh();
         }
 
-        $attempt->rail_reference = $reference;
-        $attempt->save();
+        WalletTopUp::whereKey($attempt->id)->whereNull('rail_reference')->whereNull('wallet_transaction_id')
+            ->where('status', '!=', WalletTopUpStatus::Completed->value)
+            ->update(['rail_reference' => $reference]);
 
-        return $attempt;
+        return $attempt->refresh();
     }
 
     /** @param array<string, mixed>|null $response */
@@ -234,8 +234,8 @@ final class WalletTopUpService
      * Safaricom posts it, and a sequential path would let anyone mark another
      * passenger's top-up cancelled.
      *
-     * The callback NEVER credits -- only a C2B confirmation does. The worst a
-     * forged one can do is misreport a status the next confirmation corrects.
+     * A success callback credits only after an authenticated provider query
+     * verifies the stored initiation; the nonce alone never authorizes money.
      */
     private function callbackUrl(WalletTopUp $attempt): string
     {
@@ -292,31 +292,36 @@ final class WalletTopUpService
             return null;
         }
 
-        $attempt = $this->matchingAttempt($wallet, $mpesa);
+        return DB::transaction(function () use ($wallet, $mpesa, $cents): WalletTransaction {
+            $locked = Wallet::whereKey($wallet->id)->lockForUpdate()->firstOrFail();
+            // Resolve a replay before selecting another waiting attempt.
+            $existing = WalletTransaction::where('mpesa_id', $mpesa->id)->first();
+            if ($existing !== null) {
+                $this->repairPaymentHistory($locked, $mpesa, $existing);
 
-        $entry = $this->wallet->credit(
-            (int) $wallet->user_id,
-            $cents,
-            WalletEntryKind::TopUp,
-            // Keyed on the PAYMENT, not the attempt: a manual paybill top-up
-            // has no attempt, and the same payment must never credit twice
-            // whichever route it arrives by.
-            'topup:mpesa:'.$mpesa->id,
-            [
-                'title' => 'Top-up · M-Pesa',
-                'detail' => $this->detailFor($mpesa),
-                'mpesa_id' => $mpesa->id,
-                'meta' => [
-                    'trans_id' => $mpesa->TransID,
-                    'account_no' => $wallet->account_no,
-                    'top_up_id' => $attempt?->id,
+                return $existing;
+            }
+            $attempt = $this->matchingAttempt($locked, $mpesa);
+            if ($attempt !== null && ($recorded = $this->recordedCredit($attempt, $locked, false)) !== null) {
+                $this->markSettled($attempt, $recorded['payment'], $recorded['entry']);
+                // The newly received manual payment is separate real money.
+                $attempt = null;
+            }
+            $entry = $this->wallet->credit(
+                (int) $locked->user_id, $cents, WalletEntryKind::TopUp, 'topup:mpesa:'.$mpesa->id,
+                [
+                    'title' => 'Top-up · M-Pesa', 'detail' => $this->detailFor($mpesa), 'mpesa_id' => $mpesa->id,
+                    'meta' => ['trans_id' => $mpesa->TransID, 'account_no' => $locked->account_no, 'top_up_id' => $attempt?->id],
                 ],
-            ],
-        );
+            );
+            $this->checkedPayment($entry, $locked, $cents);
+            if ((int) $entry->mpesa_id !== (int) $mpesa->id) {
+                throw new LogicException('Wallet payment reference needs reconciliation.');
+            }
+            $this->markSettled($attempt, $mpesa, $entry);
 
-        $this->markSettled($attempt, $mpesa, $entry);
-
-        return $entry;
+            return $entry;
+        });
     }
 
     /**
@@ -341,6 +346,8 @@ final class WalletTopUpService
             // and that money never reaches the ledger. A hand-typed payment
             // always gets its own c2b:{mpesa_id} row instead.
             ->whereNull('rail_reference')
+            // start() reserves the attempt before provider HTTP returns its reference.
+            ->whereNull('callback_nonce')
             ->whereIn('status', [
                 WalletTopUpStatus::Pending->value,
                 // A payment that lands after the deadline still settles its
@@ -348,6 +355,7 @@ final class WalletTopUpService
                 WalletTopUpStatus::TimedOut->value,
             ])
             ->orderBy('id')
+            ->lockForUpdate()
             ->first();
     }
 
@@ -363,7 +371,7 @@ final class WalletTopUpService
             // again, and a second insert collides on the idempotency key --
             // turning a harmless duplicate delivery into an exception inside
             // the payment ingest, which is exactly what must never happen.
-            WalletTopUp::firstOrCreate([
+            $history = WalletTopUp::firstOrCreate([
                 'idempotency_key' => 'c2b:'.$mpesa->id,
             ], [
                 'wallet_id' => $entry->wallet_id,
@@ -377,11 +385,21 @@ final class WalletTopUpService
                 'wallet_transaction_id' => $entry->id,
                 'completed_at' => Carbon::now(),
             ]);
+            if ((int) $history->wallet_id !== (int) $entry->wallet_id
+                || (int) $history->wallet_transaction_id !== (int) $entry->id
+                || (int) $history->mpesa_id !== (int) $mpesa->id
+                || $history->status !== WalletTopUpStatus::Completed) {
+                throw new LogicException('Wallet payment history needs reconciliation.');
+            }
 
             return;
         }
 
         if ($attempt->isSettled()) {
+            if ((int) $attempt->wallet_transaction_id !== (int) $entry->id) {
+                throw new LogicException('Wallet attempt already has a different settlement.');
+            }
+
             return;
         }
 
@@ -392,6 +410,102 @@ final class WalletTopUpService
         $attempt->failure_reason = null;
         $attempt->completed_at = Carbon::now();
         $attempt->save();
+    }
+
+    /** Repair only an exact recorded credit; never infer money from receipt aliases. */
+    private function repairPaymentHistory(Wallet $wallet, Mpesa $payment, WalletTransaction $entry): void
+    {
+        $this->checkedPayment($entry, $wallet);
+        $identity = $this->entryAttemptId($entry);
+        $linked = WalletTopUp::where('wallet_transaction_id', $entry->id)->lockForUpdate()->first();
+        if ($linked !== null) {
+            if (($identity !== null && $identity !== (int) $linked->id)
+                || (int) $linked->wallet_id !== (int) $wallet->id
+                || (int) $linked->mpesa_id !== (int) $payment->id
+                || (int) $linked->amount_cents !== (int) $entry->amount_cents
+                || $linked->status !== WalletTopUpStatus::Completed) {
+                throw new LogicException('Wallet settlement links need reconciliation.');
+            }
+
+            return;
+        }
+        if ($identity === null) {
+            $this->markSettled(null, $payment, $entry);
+
+            return;
+        }
+        $attempt = WalletTopUp::whereKey($identity)->lockForUpdate()->first();
+        if ($attempt === null || $attempt->isSettled() || $attempt->status === WalletTopUpStatus::Completed) {
+            throw new LogicException('Wallet settlement history needs reconciliation.');
+        }
+        $recorded = $this->recordedCredit($attempt, $wallet, $attempt->callback_nonce !== null || $attempt->rail_reference !== null);
+        if ($recorded === null || (int) $recorded['entry']->id !== (int) $entry->id) {
+            throw new LogicException('Wallet settlement evidence is ambiguous.');
+        }
+        $this->markSettled($attempt, $payment, $entry);
+    }
+
+    /** @return array{entry: WalletTransaction, payment: Mpesa}|null */
+    private function recordedCredit(WalletTopUp $attempt, Wallet $wallet, bool $stk): ?array
+    {
+        if ((int) $attempt->wallet_id !== (int) $wallet->id) {
+            throw new LogicException('Wallet attempt owner needs reconciliation.');
+        }
+        $reference = 'topup:attempt:'.$attempt->id;
+        // Two single-predicate lookups, no LIMIT: an OR with LIMIT made the planner
+        // seq-scan the ledger under the wallet lock (partial index has no stats).
+        $entries = WalletTransaction::where('reference', $reference)->get()
+            ->concat(WalletTransaction::where('meta->top_up_id', (string) $attempt->id)->get())
+            ->unique('id')->values();
+        if ($entries->isEmpty()) {
+            return null;
+        }
+        if ($entries->count() !== 1) {
+            throw new LogicException('Multiple wallet credits claim one top-up attempt.');
+        }
+        $entry = $entries->first();
+        $payment = $this->checkedPayment($entry, $wallet, $stk ? (int) $attempt->amount_cents : null);
+        if ($this->entryAttemptId($entry) !== (int) $attempt->id
+            || ($entry->reference !== $reference && $entry->reference !== 'topup:mpesa:'.$payment->id)
+            || ($stk && $entry->reference !== $reference
+                && ! in_array($entry->meta['via'] ?? null, ['stk_callback', 'stk_recovery'], true))
+            || WalletTopUp::where('wallet_transaction_id', $entry->id)->whereKeyNot($attempt->id)->exists()) {
+            throw new LogicException('Wallet credit evidence needs reconciliation.');
+        }
+
+        return ['entry' => $entry, 'payment' => $payment];
+    }
+
+    private function checkedPayment(WalletTransaction $entry, Wallet $wallet, ?int $expectedCents = null): Mpesa
+    {
+        $payment = $entry->mpesa_id === null ? null : Mpesa::withoutGlobalScopes()->find($entry->mpesa_id);
+        if ((int) $entry->wallet_id !== (int) $wallet->id || $entry->kind !== WalletEntryKind::TopUp
+            || (int) $entry->amount_cents <= 0 || $payment === null
+            || ($expectedCents !== null && (int) $entry->amount_cents !== $expectedCents)
+            || (int) round((float) $payment->TransAmount * Shillings::PER_SHILLING) !== (int) $entry->amount_cents) {
+            throw new LogicException('Wallet credit and payment need reconciliation.');
+        }
+
+        return $payment;
+    }
+
+    /** Both internal identity spellings must agree; malformed ledger evidence fails closed. */
+    private function entryAttemptId(WalletTransaction $entry): ?int
+    {
+        $metaId = $entry->meta['top_up_id'] ?? null;
+        $referenceId = str_starts_with($entry->reference, 'topup:attempt:') ? substr($entry->reference, 14) : null;
+        foreach ([$metaId, $referenceId] as $id) {
+            if ($id !== null && ((! is_int($id) && ! is_string($id)) || ! ctype_digit((string) $id)
+                || (string) $id === '0' || strlen((string) $id) > strlen((string) PHP_INT_MAX)
+                || (strlen((string) $id) === strlen((string) PHP_INT_MAX) && strcmp((string) $id, (string) PHP_INT_MAX) > 0))) {
+                throw new LogicException('Wallet credit attempt identity is invalid.');
+            }
+        }
+        if ($metaId !== null && $referenceId !== null && (string) $metaId !== (string) $referenceId) {
+            throw new LogicException('Wallet credit attempt identities disagree.');
+        }
+
+        return $metaId !== null || $referenceId !== null ? (int) ($metaId ?? $referenceId) : null;
     }
 
     /**
@@ -508,18 +622,17 @@ final class WalletTopUpService
          * holding the nonce could post a 1032 to cause it deliberately. Left
          * pending, which is both recoverable and honest about what we know.
          */
-        if ($attempt->rail_receipt !== null) {
+        $updated = WalletTopUp::whereKey($attempt->id)->whereNull('wallet_transaction_id')->whereNull('rail_receipt')
+            ->where('status', '!=', WalletTopUpStatus::Completed->value)
+            ->update(['status' => $verdict->value, 'failure_reason' => $this->failureCopy($resultCode)]);
+        $attempt->refresh();
+        if ($updated === 0 && $attempt->rail_receipt !== null && ! $attempt->isSettled()) {
             Log::warning('wallet top-up: failure verdict ignored for an attempt holding a receipt', [
                 'top_up_id' => $attempt->id,
                 'result_code' => $resultCode,
             ]);
 
-            return $attempt;
         }
-
-        $attempt->status = $verdict;
-        $attempt->failure_reason = $this->failureCopy($resultCode);
-        $attempt->save();
 
         return $attempt;
     }
@@ -560,10 +673,14 @@ final class WalletTopUpService
         $receipt = trim((string) ($metadata['MpesaReceiptNumber'] ?? ''));
         $paidAt = $this->callbackTime($metadata['TransactionDate'] ?? null);
 
-        if ($receipt !== '' && $attempt->rail_receipt === null) {
-            $attempt->rail_receipt = $receipt;
-            $attempt->rail_paid_at = $paidAt;
-            $attempt->save();
+        if ($receipt !== '') {
+            WalletTopUp::whereKey($attempt->id)->whereNull('rail_receipt')->whereNull('wallet_transaction_id')
+                ->where('status', '!=', WalletTopUpStatus::Completed->value)
+                ->update(['rail_receipt' => $receipt, 'rail_paid_at' => $paidAt]);
+        }
+        $attempt->refresh();
+        if ($attempt->isSettled() || $attempt->status === WalletTopUpStatus::Completed) {
+            return;
         }
 
         $claimed = isset($metadata['Amount'])
@@ -583,9 +700,8 @@ final class WalletTopUpService
         }
 
         if (! $this->stkPaymentIsReal($attempt)) {
-            // Left PENDING on purpose, and NOT failed: telling a passenger who
-            // really did pay that they had not is the worst outcome here. The
-            // receipt is stored, so wallet:settle-top-ups can finish the job.
+            // Preserve current status and stored receipt. Recovery also checks
+            // receipt-bearing failed attempts after a late success callback.
             Log::warning('wallet top-up: success callback not verified, left for the recovery sweep', [
                 'top_up_id' => $attempt->id,
                 'receipt' => $receipt,
@@ -600,86 +716,74 @@ final class WalletTopUpService
     /**
      * Credit an attempt whose payment Daraja has confirmed.
      *
-     * Shared by the callback and the recovery sweep so there is exactly ONE
-     * place money enters a wallet from an STK push, and both routes land on the
-     * same `mpesas` row -- keyed by TransID, the key C2bPaymentRecorder also
-     * dedupes on. The unique wallet_transactions.mpesa_id then means one
-     * payment credits once however many times either route runs.
+     * Wallet -> attempt is the same lock order as manual settlement. The
+     * existing unique ledger reference binds credit to the attempt even when
+     * callback and recovery know different receipt spellings.
      *
-     * THE TRANS-ID FALLBACK CHAIN mirrors ReconcileMpesaPayments, which settles
-     * recovered bookings the same way: the real receipt when we have one, then
-     * the checkout id, which is unique per push. Deterministic either way, so a
-     * repeated sweep replays rather than crediting twice.
+     * @return bool Whether this call completed or repaired an unsettled attempt.
      */
-    private function creditVerifiedStk(WalletTopUp $attempt, string $receipt, ?Carbon $paidAt, string $via): ?WalletTransaction
+    private function creditVerifiedStk(WalletTopUp $attempt, string $receipt, ?Carbon $paidAt, string $via): bool
     {
-        /**
-         * RE-READ UNDER THE LOCK AND BAIL IF IT IS ALREADY SETTLED.
-         *
-         * The callback keys the payment on the receipt; the recovery sweep may
-         * key it on 'stk-{rail_reference}' when stkQuery returns no receipt. Two
-         * different TransIDs mean two `mpesas` rows, two `mpesa_id`s, and BOTH
-         * pass the unique-mpesa_id guard -- so one payment could credit twice
-         * and every reconcile check would stay silent, because each credit
-         * traces to a real payment row of the right amount.
-         *
-         * The window is narrow (the sweep reads its attempts up front, so a
-         * callback landing mid-run leaves a stale row in hand) but the cost is
-         * money invented out of nothing, so it is closed with a lock rather
-         * than left to timing.
-         */
-        $fresh = WalletTopUp::whereKey($attempt->id)->lockForUpdate()->first();
+        return DB::transaction(function () use ($attempt, $receipt, $paidAt, $via): bool {
+            $wallet = Wallet::whereKey($attempt->wallet_id)->lockForUpdate()->firstOrFail();
+            $fresh = WalletTopUp::whereKey($attempt->id)->lockForUpdate()->first();
+            if ($fresh === null) {
+                return false;
+            }
+            // The provider verified the pre-HTTP initiation, not a changed row.
+            if ((int) $fresh->wallet_id !== (int) $wallet->id || $fresh->rail !== WalletTopUpRail::Mpesa
+                || $fresh->rail !== $attempt->rail || $fresh->rail_reference !== $attempt->rail_reference
+                || (int) $fresh->amount_cents !== (int) $attempt->amount_cents) {
+                throw new LogicException('Verified wallet initiation changed before settlement.');
+            }
+            if ($fresh->isSettled()) {
+                $entry = WalletTransaction::find($fresh->wallet_transaction_id);
+                if ($entry === null || (int) $entry->mpesa_id !== (int) $fresh->mpesa_id) {
+                    throw new LogicException('Settled wallet attempt needs reconciliation.');
+                }
+                $this->checkedPayment($entry, $wallet, (int) $fresh->amount_cents);
 
-        if ($fresh === null || $fresh->wallet_transaction_id !== null) {
-            return $fresh?->wallet_transaction_id === null
-                ? null
-                : WalletTransaction::whereKey($fresh->wallet_transaction_id)->first();
-        }
+                return false;
+            }
+            if ($fresh->status === WalletTopUpStatus::Completed) {
+                throw new LogicException('Completed wallet attempt has no settlement link.');
+            }
+            if (($recorded = $this->recordedCredit($fresh, $wallet, true)) !== null) {
+                $this->markSettled($fresh, $recorded['payment'], $recorded['entry']);
 
-        $transId = $receipt !== ''
-            ? $receipt
-            : 'stk-'.$attempt->rail_reference;
-
-        if (trim($transId) === '' || trim($transId) === 'stk-') {
-            Log::warning('wallet top-up: nothing to key a payment on', ['top_up_id' => $attempt->id]);
-
-            return null;
-        }
-
-        $mpesa = Mpesa::withoutGlobalScopes()->firstOrCreate(
-            ['TransID' => $transId],
-            [
-                'MSISDN' => (string) ($attempt->phone ?? ''),
-                'TransAmount' => (string) Shillings::toShillings((int) $attempt->amount_cents),
-                'TransTime' => $paidAt ?? $attempt->rail_paid_at ?? Carbon::now(),
-                'FirstName' => '',
-                'BillRefNumber' => (string) $attempt->wallet?->account_no,
-            ],
-        );
-
-        $entry = $this->wallet->credit(
-            (int) $attempt->wallet->user_id,
-            (int) $attempt->amount_cents,
-            WalletEntryKind::TopUp,
-            'topup:mpesa:'.$mpesa->id,
-            [
-                'title' => 'Top-up · M-Pesa',
-                // The receipt, as detailFor explains -- but never the
-                // `stk-{ref}` stand-in minted when Daraja named none, which is
-                // not a number anybody can look up. receiptCode() hides it too.
-                'detail' => str_starts_with($transId, 'stk-') ? null : $transId,
-                'mpesa_id' => $mpesa->id,
-                'meta' => [
-                    'trans_id' => $transId,
-                    'top_up_id' => $attempt->id,
-                    'via' => $via,
+                return true;
+            }
+            $transId = $receipt !== '' ? $receipt : (trim((string) $fresh->rail_receipt) ?: 'stk-'.$fresh->rail_reference);
+            if (trim($transId) === '' || trim($transId) === 'stk-') {
+                throw new LogicException('Verified wallet initiation has no payment identity.');
+            }
+            $mpesa = Mpesa::withoutGlobalScopes()->firstOrCreate(
+                ['TransID' => $transId],
+                [
+                    'MSISDN' => (string) ($fresh->phone ?? ''),
+                    'TransAmount' => (string) Shillings::toShillings((int) $fresh->amount_cents),
+                    'TransTime' => $paidAt ?? $fresh->rail_paid_at ?? Carbon::now(), 'FirstName' => '',
+                    'BillRefNumber' => (string) $wallet->account_no,
                 ],
-            ],
-        );
+            );
+            // A receipt already credited without this attempt's exact link is
+            // conflicting evidence, not permission to reassign that credit.
+            if (WalletTransaction::where('mpesa_id', $mpesa->id)->exists()) {
+                throw new LogicException('Wallet payment already has an unrelated credit.');
+            }
+            $entry = $this->wallet->credit(
+                (int) $wallet->user_id, (int) $fresh->amount_cents, WalletEntryKind::TopUp, 'topup:attempt:'.$fresh->id,
+                [
+                    'title' => 'Top-up · M-Pesa', 'detail' => str_starts_with($transId, 'stk-') ? null : $transId,
+                    'mpesa_id' => $mpesa->id,
+                    'meta' => ['trans_id' => $transId, 'top_up_id' => $fresh->id, 'via' => $via],
+                ],
+            );
+            $this->checkedPayment($entry, $wallet, (int) $fresh->amount_cents);
+            $this->markSettled($fresh, $mpesa, $entry);
 
-        $this->markSettled($attempt, $mpesa, $entry);
-
-        return $entry;
+            return true;
+        });
     }
 
     /**
@@ -694,8 +798,8 @@ final class WalletTopUpService
      * This is the wallet's equivalent of ReconcileMpesaPayments, which exists
      * for precisely the same reason on the booking side.
      *
-     * Covers `pending` AND `timed_out`, because the timeout was a guess about
-     * the prompt and the money is not a guess.
+     * Covers pending/timed_out and failed/cancelled attempts with a later
+     * receipt. A failed verification must not strand that evidence of payment.
      *
      * @return array{recovered: int, failures: int} failures are LOGGED and counted, never fatal
      */
@@ -704,10 +808,9 @@ final class WalletTopUpService
         $attempts = WalletTopUp::with('wallet')
             ->whereNull('wallet_transaction_id')
             ->where('rail', WalletTopUpRail::Mpesa->value)
-            ->whereIn('status', [
-                WalletTopUpStatus::Pending->value,
-                WalletTopUpStatus::TimedOut->value,
-            ])
+            ->where(fn (Builder $query) => $query->whereIn('status', [WalletTopUpStatus::Pending->value, WalletTopUpStatus::TimedOut->value])
+                ->orWhere(fn (Builder $query) => $query->whereNotNull('rail_receipt')
+                    ->whereIn('status', [WalletTopUpStatus::Failed->value, WalletTopUpStatus::Cancelled->value])))
             ->whereNotNull('rail_reference')
             // Bounded so an unattended run cannot walk the whole table, the
             // same reason AttributeCoopSettlements carries a window.
@@ -764,7 +867,7 @@ final class WalletTopUpService
     /**
      * Re-ask Daraja about one attempt and credit it if it really was paid.
      *
-     * @return bool whether money moved
+     * @return bool Whether an unsettled attempt was completed or its exact old credit linked.
      */
     private function recoverOne(WalletTopUp $attempt): bool
     {
@@ -790,20 +893,21 @@ final class WalletTopUpService
                 return false;
             }
 
-            if ($attempt->status === WalletTopUpStatus::Pending) {
-                $attempt->status = $code === '1032'
-                    ? WalletTopUpStatus::Cancelled
-                    : WalletTopUpStatus::Failed;
-                $attempt->failure_reason = $this->failureCopy($code);
-                $attempt->save();
-            }
+            WalletTopUp::whereKey($attempt->id)->whereNull('wallet_transaction_id')->whereNull('rail_receipt')
+                ->where('status', WalletTopUpStatus::Pending->value)
+                ->where('wallet_id', $attempt->wallet_id)->where('rail', $attempt->rail->value)
+                ->where('rail_reference', $attempt->rail_reference)
+                ->update([
+                    'status' => ($code === '1032' ? WalletTopUpStatus::Cancelled : WalletTopUpStatus::Failed)->value,
+                    'failure_reason' => $this->failureCopy($code),
+                ]);
 
             return false;
         }
 
         $receipt = trim((string) ($answer['MpesaReceiptNumber'] ?? $attempt->rail_receipt ?? ''));
 
-        return $this->creditVerifiedStk($attempt, $receipt, $attempt->rail_paid_at, 'stk_recovery') !== null;
+        return $this->creditVerifiedStk($attempt, $receipt, $attempt->rail_paid_at, 'stk_recovery');
 
     }
 

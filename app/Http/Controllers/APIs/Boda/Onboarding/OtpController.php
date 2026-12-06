@@ -4,18 +4,14 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\APIs\Boda\Onboarding;
 
-use App\Enums\Boda\ApplicationStatus;
 use App\Http\Controllers\APIs\AuthController;
 use App\Http\Controllers\Controller;
-use App\Models\Boda\BodaApplication;
-use App\Models\User;
 use App\Services\Auth\TokenPair;
 use App\Services\Boda\Onboarding\ApplicantTokens;
 use App\Services\Boda\Onboarding\Applications;
 use App\Services\Boda\Onboarding\ApplicationView;
 use App\Services\Boda\Onboarding\PhoneVerification;
 use App\Services\Boda\Onboarding\SessionEligibility;
-use App\Support\Msisdn;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Context;
@@ -63,13 +59,15 @@ class OtpController extends Controller
      * Returns an applicant token for the (brand, phone) application, created as a
      * draft on first verify. `session` is a passenger sign-in (the login response)
      * only for an approved application whose linked user may have one, else null.
+     * `session_reason` explains an approved application's unavailable session.
+     * An unlinked passenger phone also gets `reason: phone_on_other_account`.
      *
      * @unauthenticated
      *
      * @bodyParam phone string required Example: 0712345678
      * @bodyParam code string required The 6 digits from the SMS. Example: 123456
      *
-     * @response 200 {"token": "bap_...", "token_expires_at": "2026-12-10T10:00:00+00:00", "application": {"id": "9f0c...", "status": "draft", "phone": "0712345678", "plate": null, "colour": null, "items": [{"key": "face", "state": "missing"}], "ready_to_ride": false}, "session": null}
+     * @response 200 {"token": "bap_...", "token_expires_at": "2026-12-10T10:00:00+00:00", "application": {"id": "9f0c...", "status": "draft", "phone": "0712345678", "plate": null, "colour": null, "items": [{"key": "face", "state": "missing"}], "ready_to_ride": false}, "session": null, "session_reason": null}
      * @response 422 {"error": "Incorrect code.", "reason": "otp_invalid"}
      */
     public function verify(Request $request): JsonResponse
@@ -84,28 +82,21 @@ class OtpController extends Controller
         $this->applications->touch($application);
         $this->applications->refreshPhoneFlag($application);
         $minted = $this->tokens->mint($application);
+        $eligibility = $this->eligibility->forApplication($application);
+        $user = $eligibility->user;
 
-        return response()->json([
+        $body = [
             'token' => $minted['token'],
             'token_expires_at' => $minted['expires_at']->toIso8601String(),
             'application' => ApplicationView::forApplicant($application, ApplicationView::localeFrom($request)),
-            'session' => $this->session($application),
-        ]);
-    }
-
-    /** The passenger sign-in for an approved application's eligible user, else null. */
-    private function session(BodaApplication $application): ?array
-    {
-        if ($application->status !== ApplicationStatus::Approved || $application->user_id === null) {
-            return null;
-        }
-        $user = User::find($application->user_id);
-        // The OTP proved this phone; a user who has since moved to another number gets no session from it.
-        if ($user === null || Msisdn::normalise($user->phone) !== $application->phone || ! $this->eligibility->isEligible($user)) {
-            return null;
+            'session' => $user !== null ? AuthController::loginPayload($user, TokenPair::issue($user, TokenPair::nameFor($user))) : null,
+            'session_reason' => $eligibility->sessionReason,
+        ];
+        if ($eligibility->reason !== null) {
+            $body['reason'] = $eligibility->reason;
         }
 
-        return AuthController::loginPayload($user, TokenPair::issue($user, TokenPair::nameFor($user)));
+        return response()->json($body);
     }
 
     private static function str(mixed $value): ?string

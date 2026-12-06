@@ -243,6 +243,22 @@ return [
             'database' => env('REDIS_CACHE_DB', '1'),
         ],
 
+        // Connect, AUTH and SELECT can consume about 0.15s in total.
+        'boda_fast' => [
+            'url' => env('REDIS_URL'),
+            'host' => env('REDIS_HOST', '127.0.0.1'),
+            'username' => env('REDIS_USERNAME'),
+            'password' => env('REDIS_PASSWORD'),
+            'port' => env('REDIS_PORT', '6379'),
+            'database' => env('BODA_REDIS_DB', env('REDIS_DB', '0')),
+            'prefix' => '',
+            'timeout' => 0.05,
+            'read_timeout' => 0.05,
+            'read_write_timeout' => 0.05,
+            'retry_interval' => 0,
+            'max_retries' => 0,
+        ],
+
         // Boda rider presence: the default host, keys built by hand (boda:...), so no client prefix.
         'boda' => [
             'url' => env('REDIS_URL'),

@@ -1,0 +1,51 @@
+name: komiut-routing
+
+services:
+  osrm:
+    image: ${OSRM_IMAGE:?set in lock.env}
+    command:
+      - osrm-routed
+      - --algorithm
+      - ch
+      - --max-table-size
+      - '100'
+      - --max-matching-size
+      - '100'
+      - --port
+      - '5000'
+      - /data/current/nairobi.osrm
+    restart: unless-stopped
+    init: true
+    user: '65534:65534'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1536m
+    stop_grace_period: 30s
+    ports:
+      # The security group is the boundary.
+      - '${OSRM_BIND:-0.0.0.0}:5000:5000'
+    volumes:
+      - type: bind
+        source: ${OSRM_ROOT:-/srv/osrm}
+        target: /data
+        read_only: true
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/5000;
+          printf 'GET /nearest/v1/driving/36.825,-1.2864?number=1 HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3;
+          IFS= read -r status <&3;
+          [[ $$status == *' 200 '* ]]
+      interval: 30s
+      timeout: 3s
+      start_period: 60s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'

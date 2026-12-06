@@ -10,6 +10,8 @@ return [
         'per_minute' => (float) env('BODA_PER_MINUTE', 3),
         'minimum_fare' => (float) env('BODA_MINIMUM_FARE', 100),
         'commission_percent' => (float) env('BODA_COMMISSION_PERCENT', 15),
+        // KES per rider per Nairobi day; applies only while commission_cap_enabled.
+        'commission_daily_cap' => (float) env('BODA_COMMISSION_DAILY_CAP', 200),
         'search_radius_km' => (float) env('BODA_SEARCH_RADIUS_KM', 5),
         'offer_seconds' => (int) env('BODA_OFFER_SECONDS', 20),
     ],
@@ -27,10 +29,13 @@ return [
     'search_minutes' => (int) env('BODA_SEARCH_MINUTES', 3),
 
     // Straight line x this ~= road distance (until OSRM).
-    'road_factor' => 1.35,
+    'road_factor' => max(1.0, (float) env('BODA_ROAD_FACTOR', 1.35)),
 
     // Nairobi boda average, km/h.
-    'avg_kmh' => 22,
+    'avg_kmh' => max(1.0, (float) env('BODA_AVG_KMH', 22)),
+
+    'fare_distance' => env('BODA_FARE_DISTANCE', 'straight'),
+    'fare_ratio_cap' => max(1.0, (float) env('BODA_FARE_RATIO_CAP', 2.0)),
 
     // boda:sweep marks a rider offline after this long without a ping.
     'offline_after_seconds' => (int) env('BODA_OFFLINE_AFTER_SECONDS', 120),
@@ -42,12 +47,49 @@ return [
     'stale_trip_hours' => (int) env('BODA_STALE_TRIP_HOURS', 12),
 
     // Riders considered per offer round.
-    'max_candidates' => 5,
+    'max_candidates' => max(1, (int) env('BODA_MAX_CANDIDATES', 5)),
+
+    // Who is offered a ride first. Riders within tie_minutes of the nearest count as
+    // equally close; among them, riders with fewer than new_rider_rides completed rides
+    // go first, then the longest waiting. missed_offers expiries in a row take a rider
+    // offline. 0 turns each off; all 0 is plain nearest first.
+    'dispatch' => [
+        'tie_minutes' => max(0.0, (float) env('BODA_DISPATCH_TIE_MINUTES', 2)),
+        'new_rider_rides' => max(0, (int) env('BODA_DISPATCH_NEW_RIDER_RIDES', 10)),
+        'missed_offers' => max(0, (int) env('BODA_DISPATCH_MISSED_OFFERS', 3)),
+        // Nearest riders ranked per offer, so a band at a busy stage is seen whole.
+        'pool' => max(1, (int) env('BODA_DISPATCH_POOL', 20)),
+    ],
 
     'currency' => 'KES',
 
+    // Off: rides are charged percent x fare, uncapped, as before. On: rides
+    // requested from then on freeze the brand's daily cap. Flip at cutover.
+    'commission_cap_enabled' => (bool) env('BODA_COMMISSION_CAP_ENABLED', false),
+
+    // Enable only after the intro backfill and upgraded app adoption.
+    'require_intro' => (bool) env('BODA_REQUIRE_INTRO', false),
+
     // Rider onboarding: phone OTP, applicant tokens, KYC photos.
     'onboarding' => [
+        // No historical consent is inferred. Owners supply approved, versioned
+        // HTTPS terms URLs before capture and choose a separate enforcement cutover.
+        // There is no cross-brand fallback. A changed version does not re-consent
+        // existing applicants or overwrite their first recorded acceptance.
+        'declarations' => [
+            'brands' => [
+                'komiut' => [
+                    'required' => (bool) env('KOMIUT_BODA_REQUIRE_DECLARATIONS', false),
+                    'version' => env('KOMIUT_BODA_TERMS_VERSION'),
+                    'url' => env('KOMIUT_BODA_TERMS_URL'),
+                ],
+                'safiri' => [
+                    'required' => (bool) env('SAFIRI_BODA_REQUIRE_DECLARATIONS', false),
+                    'version' => env('SAFIRI_BODA_TERMS_VERSION'),
+                    'url' => env('SAFIRI_BODA_TERMS_URL'),
+                ],
+            ],
+        ],
         'otp_ttl_seconds' => (int) env('BODA_OTP_TTL_SECONDS', 300),
         'otp_max_attempts' => (int) env('BODA_OTP_MAX_ATTEMPTS', 5),
         'resend_cooldown_seconds' => (int) env('BODA_OTP_RESEND_COOLDOWN', 30),

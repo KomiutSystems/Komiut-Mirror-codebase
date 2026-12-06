@@ -1,0 +1,272 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6" generator="komiut-routing-profile-test">
+  <node id="1" version="1" lat="-1.100000" lon="36.700000" />
+  <node id="2" version="1" lat="-1.100000" lon="36.702000" />
+  <node id="3" version="1" lat="-1.105000" lon="36.700000" />
+  <node id="4" version="1" lat="-1.105000" lon="36.702000" />
+  <node id="5" version="1" lat="-1.110000" lon="36.700000" />
+  <node id="6" version="1" lat="-1.110000" lon="36.702000" />
+  <node id="7" version="1" lat="-1.115000" lon="36.700000" />
+  <node id="8" version="1" lat="-1.115000" lon="36.702000" />
+  <node id="9" version="1" lat="-1.120000" lon="36.700000" />
+  <node id="10" version="1" lat="-1.120000" lon="36.702000" />
+  <node id="11" version="1" lat="-1.125000" lon="36.700000" />
+  <node id="12" version="1" lat="-1.125000" lon="36.702000" />
+  <node id="13" version="1" lat="-1.130000" lon="36.700000" />
+  <node id="14" version="1" lat="-1.130000" lon="36.702000" />
+  <node id="15" version="1" lat="-1.135000" lon="36.700000" />
+  <node id="16" version="1" lat="-1.135000" lon="36.702000" />
+  <node id="17" version="1" lat="-1.140000" lon="36.700000" />
+  <node id="18" version="1" lat="-1.140000" lon="36.702000" />
+  <node id="19" version="1" lat="-1.145000" lon="36.700000" />
+  <node id="20" version="1" lat="-1.145000" lon="36.702000" />
+  <node id="21" version="1" lat="-1.150000" lon="36.700000" />
+  <node id="22" version="1" lat="-1.150000" lon="36.702000" />
+  <node id="23" version="1" lat="-1.155000" lon="36.700000" />
+  <node id="24" version="1" lat="-1.155000" lon="36.702000" />
+  <node id="25" version="1" lat="-1.160000" lon="36.700000" />
+  <node id="26" version="1" lat="-1.160000" lon="36.702000" />
+  <node id="27" version="1" lat="-1.165000" lon="36.700000" />
+  <node id="28" version="1" lat="-1.165000" lon="36.702000" />
+  <node id="29" version="1" lat="-1.170000" lon="36.700000" />
+  <node id="30" version="1" lat="-1.170000" lon="36.702000" />
+  <node id="31" version="1" lat="-1.175000" lon="36.700000" />
+  <node id="32" version="1" lat="-1.175000" lon="36.702000" />
+  <node id="33" version="1" lat="-1.180000" lon="36.700000" />
+  <node id="34" version="1" lat="-1.180000" lon="36.702000" />
+  <node id="35" version="1" lat="-1.185000" lon="36.700000" />
+  <node id="36" version="1" lat="-1.185000" lon="36.702000" />
+  <node id="37" version="1" lat="-1.190000" lon="36.700000" />
+  <node id="38" version="1" lat="-1.190000" lon="36.702000" />
+  <node id="39" version="1" lat="-1.195000" lon="36.700000" />
+  <node id="40" version="1" lat="-1.195000" lon="36.702000" />
+  <node id="41" version="1" lat="-1.200000" lon="36.700000" />
+  <node id="42" version="1" lat="-1.200000" lon="36.702000" />
+  <node id="43" version="1" lat="-1.205000" lon="36.700000" />
+  <node id="44" version="1" lat="-1.205000" lon="36.702000" />
+  <node id="45" version="1" lat="-1.210000" lon="36.700000" />
+  <node id="46" version="1" lat="-1.210000" lon="36.702000" />
+  <node id="47" version="1" lat="-1.215000" lon="36.700000" />
+  <node id="48" version="1" lat="-1.215000" lon="36.702000" />
+  <node id="49" version="1" lat="-1.220000" lon="36.700000" />
+  <node id="50" version="1" lat="-1.220000" lon="36.702000" />
+  <node id="51" version="1" lat="-1.225000" lon="36.700000" />
+  <node id="52" version="1" lat="-1.225000" lon="36.702000" />
+  <node id="53" version="1" lat="-1.230000" lon="36.700000" />
+  <node id="54" version="1" lat="-1.230000" lon="36.702000" />
+  <node id="55" version="1" lat="-1.235000" lon="36.700000" />
+  <node id="56" version="1" lat="-1.235000" lon="36.702000" />
+  <node id="57" version="1" lat="-1.240000" lon="36.700000" />
+  <node id="58" version="1" lat="-1.240000" lon="36.702000" />
+  <node id="59" version="1" lat="-1.245000" lon="36.700000" />
+  <node id="60" version="1" lat="-1.245000" lon="36.702000" />
+  <node id="61" version="1" lat="-1.250000" lon="36.700000" />
+  <node id="62" version="1" lat="-1.250000" lon="36.702000" />
+  <node id="63" version="1" lat="-1.255000" lon="36.700000" />
+  <node id="64" version="1" lat="-1.255000" lon="36.702000" />
+  <node id="65" version="1" lat="-1.260000" lon="36.700000" />
+  <node id="66" version="1" lat="-1.260000" lon="36.702000" />
+  <node id="67" version="1" lat="-1.265000" lon="36.700000" />
+  <node id="68" version="1" lat="-1.265000" lon="36.702000" />
+  <node id="69" version="1" lat="-1.270000" lon="36.700000" />
+  <node id="70" version="1" lat="-1.270000" lon="36.702000" />
+  <way id="1" version="1">
+    <nd ref="1" /><nd ref="2" />
+    <tag k="highway" v="trunk" />
+    <tag k="name" v="trunk" />
+  </way>
+  <way id="2" version="1">
+    <nd ref="3" /><nd ref="4" />
+    <tag k="highway" v="primary" />
+    <tag k="name" v="primary" />
+  </way>
+  <way id="3" version="1">
+    <nd ref="5" /><nd ref="6" />
+    <tag k="highway" v="secondary" />
+    <tag k="name" v="secondary" />
+  </way>
+  <way id="4" version="1">
+    <nd ref="7" /><nd ref="8" />
+    <tag k="highway" v="tertiary" />
+    <tag k="name" v="tertiary" />
+  </way>
+  <way id="5" version="1">
+    <nd ref="9" /><nd ref="10" />
+    <tag k="highway" v="unclassified" />
+    <tag k="name" v="unclassified" />
+  </way>
+  <way id="6" version="1">
+    <nd ref="11" /><nd ref="12" />
+    <tag k="highway" v="residential" />
+    <tag k="name" v="residential" />
+  </way>
+  <way id="7" version="1">
+    <nd ref="13" /><nd ref="14" />
+    <tag k="highway" v="living_street" />
+    <tag k="name" v="living_street" />
+  </way>
+  <way id="8" version="1">
+    <nd ref="15" /><nd ref="16" />
+    <tag k="highway" v="service" />
+    <tag k="name" v="service" />
+  </way>
+  <way id="9" version="1">
+    <nd ref="17" /><nd ref="18" />
+    <tag k="highway" v="track" />
+    <tag k="name" v="track" />
+  </way>
+  <way id="10" version="1">
+    <nd ref="19" /><nd ref="20" />
+    <tag k="highway" v="residential" />
+    <tag k="maxspeed" v="80" />
+    <tag k="name" v="residential_high_limit" />
+  </way>
+  <way id="11" version="1">
+    <nd ref="21" /><nd ref="22" />
+    <tag k="highway" v="residential" />
+    <tag k="maxspeed" v="10" />
+    <tag k="name" v="residential_low_limit" />
+  </way>
+  <way id="12" version="1">
+    <nd ref="23" /><nd ref="24" />
+    <tag k="highway" v="residential" />
+    <tag k="maxspeed:backward" v="10" />
+    <tag k="maxspeed:forward" v="80" />
+    <tag k="name" v="directional_limits" />
+  </way>
+  <way id="13" version="1">
+    <nd ref="25" /><nd ref="26" />
+    <tag k="highway" v="track" />
+    <tag k="name" v="mud_track" />
+    <tag k="surface" v="mud" />
+  </way>
+  <way id="14" version="1">
+    <nd ref="27" /><nd ref="28" />
+    <tag k="access" v="private" />
+    <tag k="highway" v="service" />
+    <tag k="name" v="estate_private" />
+  </way>
+  <way id="15" version="1">
+    <nd ref="29" /><nd ref="30" />
+    <tag k="access" v="delivery" />
+    <tag k="highway" v="service" />
+    <tag k="name" v="estate_delivery" />
+  </way>
+  <way id="16" version="1">
+    <nd ref="31" /><nd ref="32" />
+    <tag k="access" v="customers" />
+    <tag k="highway" v="service" />
+    <tag k="name" v="estate_customers" />
+  </way>
+  <way id="17" version="1">
+    <nd ref="33" /><nd ref="34" />
+    <tag k="access" v="destination" />
+    <tag k="highway" v="service" />
+    <tag k="name" v="estate_destination" />
+  </way>
+  <way id="18" version="1">
+    <nd ref="35" /><nd ref="36" />
+    <tag k="access" v="destination" />
+    <tag k="highway" v="track" />
+    <tag k="name" v="destination_track" />
+  </way>
+  <way id="19" version="1">
+    <nd ref="37" /><nd ref="38" />
+    <tag k="access" v="no" />
+    <tag k="highway" v="residential" />
+    <tag k="motorcycle" v="yes" />
+    <tag k="name" v="motorcycle_over_access" />
+  </way>
+  <way id="20" version="1">
+    <nd ref="39" /><nd ref="40" />
+    <tag k="highway" v="residential" />
+    <tag k="motor_vehicle" v="no" />
+    <tag k="motorcycle" v="yes" />
+    <tag k="name" v="motorcycle_over_motor_vehicle" />
+  </way>
+  <way id="21" version="1">
+    <nd ref="41" /><nd ref="42" />
+    <tag k="access" v="yes" />
+    <tag k="highway" v="residential" />
+    <tag k="motorcycle" v="no" />
+    <tag k="name" v="motorcycle_no" />
+  </way>
+  <way id="22" version="1">
+    <nd ref="43" /><nd ref="44" />
+    <tag k="access" v="no" />
+    <tag k="highway" v="residential" />
+    <tag k="name" v="access_no" />
+  </way>
+  <way id="23" version="1">
+    <nd ref="45" /><nd ref="46" />
+    <tag k="highway" v="motorway" />
+    <tag k="motorcycle" v="no" />
+    <tag k="name" v="Nairobi Expressway" />
+  </way>
+  <way id="24" version="1">
+    <nd ref="47" /><nd ref="48" />
+    <tag k="highway" v="residential" />
+    <tag k="name" v="oneway" />
+    <tag k="oneway" v="yes" />
+  </way>
+  <way id="25" version="1">
+    <nd ref="49" /><nd ref="50" />
+    <tag k="highway" v="residential" />
+    <tag k="name" v="motorcycle_oneway_exception" />
+    <tag k="oneway" v="yes" />
+    <tag k="oneway:motorcycle" v="no" />
+  </way>
+  <way id="26" version="1">
+    <nd ref="51" /><nd ref="52" />
+    <tag k="highway" v="motorway" />
+    <tag k="name" v="ordinary_motorway" />
+    <tag k="oneway" v="yes" />
+  </way>
+  <way id="27" version="1">
+    <nd ref="57" /><nd ref="58" />
+    <tag k="highway" v="motorway_link" />
+    <tag k="name" v="motorway_link" />
+  </way>
+  <way id="28" version="1">
+    <nd ref="59" /><nd ref="60" />
+    <tag k="highway" v="trunk_link" />
+    <tag k="name" v="trunk_link" />
+  </way>
+  <way id="29" version="1">
+    <nd ref="61" /><nd ref="62" />
+    <tag k="highway" v="primary_link" />
+    <tag k="name" v="primary_link" />
+  </way>
+  <way id="30" version="1">
+    <nd ref="63" /><nd ref="64" />
+    <tag k="highway" v="secondary_link" />
+    <tag k="name" v="secondary_link" />
+  </way>
+  <way id="31" version="1">
+    <nd ref="65" /><nd ref="66" />
+    <tag k="highway" v="tertiary_link" />
+    <tag k="name" v="tertiary_link" />
+  </way>
+  <way id="32" version="1">
+    <nd ref="67" /><nd ref="68" />
+    <tag k="highway" v="winter_road" />
+    <tag k="name" v="winter_road" />
+  </way>
+  <way id="33" version="1">
+    <nd ref="69" /><nd ref="70" />
+    <tag k="highway" v="ice_road" />
+    <tag k="name" v="ice_road" />
+  </way>
+  <way id="1053585928" version="1">
+    <nd ref="53" /><nd ref="54" />
+    <tag k="access" v="yes" />
+    <tag k="highway" v="trunk" />
+    <tag k="name" v="expressway_blocked_id" />
+  </way>
+  <way id="1062953397" version="1">
+    <nd ref="55" /><nd ref="56" />
+    <tag k="access" v="yes" />
+    <tag k="highway" v="motorway_link" />
+    <tag k="name" v="expressway_ramp_id" />
+  </way>
+</osm>

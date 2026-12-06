@@ -71,6 +71,20 @@ return [
             'throw' => true,
         ],
 
+        'traces' => env('TRACES_DISK', 'local') === 's3' ? [
+            'driver' => 's3',
+            'bucket' => env('TRACES_BUCKET'),
+            'region' => 'eu-central-1',
+            'visibility' => 'private',
+            'throw' => true,
+        ] : [
+            'driver' => 'local',
+            'root' => storage_path('app/private/traces'),
+            'visibility' => 'private',
+            'serve' => false,
+            'throw' => true,
+        ],
+
     ],
 
     /*

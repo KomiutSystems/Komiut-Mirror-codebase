@@ -70,6 +70,19 @@ services:
     entrypoint: ["php", "artisan"]
     command: ["queue:work", "--sleep=0", "--tries=3", "--max-time=3600"]
 
+  urgent-worker:
+    image: ${IMAGE:-komiut:prod}
+    restart: unless-stopped
+    env_file: .env
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    volumes:
+      - storage:/var/www/storage
+    entrypoint: ["cli-entrypoint"]
+    command: ["queue:work", "urgent", "--queue=urgent", "--sleep=0", "--tries=3", "--timeout=10", "--max-time=3600"]
+    stop_grace_period: 15s
+
   scheduler:
     image: ${IMAGE:-komiut:prod}
     restart: unless-stopped

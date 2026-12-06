@@ -262,7 +262,8 @@ final class SuperBodaApiTest extends QueueTestCase
             ->assertJsonPath('open_ride_id', null);
 
         $this->assertFalse(BodaRiderPresence::findOrFail($near->id)->online);
-        $this->assertSame(OfferStatus::Declined, $offer->refresh()->status);
+        $this->assertSame(OfferStatus::Withdrawn, $offer->refresh()->status);
+        $this->assertDatabaseHas('boda_offer_withdrawals', ['offer_id' => $offer->id, 'reason' => 'rider_suspended']);
         $this->assertSame($next->id, $this->pendingOffer($ride)?->rider_id);
         $this->assertSame(1, AuditLog::where('action', 'boda.rider.suspended')->count());
     }

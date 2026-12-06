@@ -16,6 +16,7 @@ use App\Models\User;
 use App\Models\VehicleUser;
 use App\Services\Auth\TokenPair;
 use App\Services\Driver\AvailableTermini;
+use App\Services\Notifications\DeviceRegistrations;
 use App\Services\Sacco\SaccoDirectory;
 use App\Services\Super\Access\AccessChangeRecorder;
 use App\Support\Email;
@@ -140,15 +141,9 @@ class AuthController extends Controller
             $token = TokenPair::issue($user, TokenPair::nameFor($user));
 
             if ($request->firebase_token != '' && $request->device_id != '') {
-                $firebaseToken = new FirebaseToken;
-                $myToken = FirebaseToken::where('device_id', $request->device_id)->where('user_id', auth()->user()->id)->first();
-                if ($myToken != null) {
-                    $firebaseToken = $myToken;
-                }
-                $firebaseToken->device_id = $request->device_id;
-                $firebaseToken->user_id = auth()->user()->id;
-                $firebaseToken->firebase_token = $request->firebase_token;
-                $firebaseToken->save();
+                app(DeviceRegistrations::class)->register($user, (string) $request->firebase_token, [
+                    'device_id' => $request->device_id,
+                ]);
             }
         }
 
@@ -443,15 +438,9 @@ class AuthController extends Controller
         $token = TokenPair::issue($user, TokenPair::nameFor($user));
         // \Log::info('User Details:'.json_encode(auth('api')->user()));
         if ($request->firebase_token != '' && $request->device_id != '') {
-            $firebaseToken = new FirebaseToken;
-            $myToken = FirebaseToken::/* where("device_id", $request->device_id)-> */ where('user_id', auth()->user()->id)->first();
-            if ($myToken != null) {
-                $firebaseToken = $myToken;
-            }
-            $firebaseToken->device_id = $request->device_id;
-            $firebaseToken->user_id = auth()->user()->id;
-            $firebaseToken->firebase_token = $request->firebase_token;
-            $firebaseToken->save();
+            app(DeviceRegistrations::class)->register($user, (string) $request->firebase_token, [
+                'device_id' => $request->device_id,
+            ]);
         }
 
         return $this->respondWithToken($token, $crew);

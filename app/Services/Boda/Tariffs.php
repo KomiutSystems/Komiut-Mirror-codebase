@@ -15,11 +15,11 @@ final class Tariffs
 {
     public const FIELDS = [
         'base_fare', 'per_km', 'per_minute', 'minimum_fare',
-        'commission_percent', 'search_radius_km', 'offer_seconds',
+        'commission_percent', 'commission_daily_cap', 'search_radius_km', 'offer_seconds',
     ];
 
     /**
-     * @return array{base_fare: float, per_km: float, per_minute: float, minimum_fare: float, commission_percent: float, search_radius_km: float, offer_seconds: int}
+     * @return array{base_fare: float, per_km: float, per_minute: float, minimum_fare: float, commission_percent: float, commission_daily_cap: float, search_radius_km: float, offer_seconds: int}
      */
     public function for(string $brand, RideClass $class = RideClass::Boda): array
     {
@@ -38,7 +38,7 @@ final class Tariffs
      * Upsert the brand's tariff and log before/after. Unknown keys are ignored.
      *
      * @param  array<string, mixed>  $values
-     * @return array{base_fare: float, per_km: float, per_minute: float, minimum_fare: float, commission_percent: float, search_radius_km: float, offer_seconds: int}
+     * @return array{base_fare: float, per_km: float, per_minute: float, minimum_fare: float, commission_percent: float, commission_daily_cap: float, search_radius_km: float, offer_seconds: int}
      */
     public function update(string $brand, RideClass $class, array $values, ?User $by = null): array
     {
@@ -73,7 +73,7 @@ final class Tariffs
 
     /**
      * @param  array<string, mixed>  $v
-     * @return array{base_fare: float, per_km: float, per_minute: float, minimum_fare: float, commission_percent: float, search_radius_km: float, offer_seconds: int}
+     * @return array{base_fare: float, per_km: float, per_minute: float, minimum_fare: float, commission_percent: float, commission_daily_cap: float, search_radius_km: float, offer_seconds: int}
      */
     private function shape(array $v): array
     {
@@ -85,6 +85,7 @@ final class Tariffs
             'per_minute' => (float) ($v['per_minute'] ?? $d['per_minute'] ?? 3),
             'minimum_fare' => (float) ($v['minimum_fare'] ?? $d['minimum_fare'] ?? 100),
             'commission_percent' => (float) ($v['commission_percent'] ?? $d['commission_percent'] ?? 15),
+            'commission_daily_cap' => (float) ($v['commission_daily_cap'] ?? $d['commission_daily_cap'] ?? 200),
             'search_radius_km' => (float) ($v['search_radius_km'] ?? $d['search_radius_km'] ?? 5),
             'offer_seconds' => (int) ($v['offer_seconds'] ?? $d['offer_seconds'] ?? 20),
         ];

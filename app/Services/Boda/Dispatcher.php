@@ -15,8 +15,12 @@ use App\Jobs\AdvanceBodaDispatch;
 use App\Models\Boda\BodaRide;
 use App\Models\Boda\BodaRideOffer;
 use App\Models\Boda\BodaRider;
+use App\Models\Boda\BodaRiderPresence;
 use App\Models\User;
+use App\Services\Notifications\DeliveryCondition;
 use App\Services\Notifications\NotificationService;
+use App\Services\Notifications\PushPayload;
+use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\Context;
@@ -24,7 +28,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
- * Boda dispatch: one ride offered to one rider at a time, nearest first.
+ * Boda dispatch: one ride offered to one rider at a time, in DispatchOrder.
  *
  * Rules that keep it correct under races:
  * - every path that touches a ride or its offers takes the ride's
@@ -42,6 +46,8 @@ final class Dispatcher
         private readonly Presence $presence,
         private readonly RiderLedger $ledger,
         private readonly NotificationService $notifications,
+        private readonly CommissionPolicy $commissions,
+        private readonly DispatchOrder $order,
     ) {}
 
     /**
@@ -113,8 +119,8 @@ final class Dispatcher
                 'distance_km' => $quote['distance_km'],
                 'duration_minutes' => $quote['duration_minutes'],
                 'fare' => $quote['fare'],
-                // The rate the ride was priced under is the rate it is charged at.
-                'commission_percent' => $tariff['commission_percent'],
+                // The policy the ride was priced under is the policy it is charged at.
+                ...$this->commissions->freeze($tariff),
                 'payment_method' => $payment,
                 'requested_at' => $now,
                 'dispatch_deadline' => $now->copy()->addMinutes($this->searchMinutes()),
@@ -150,7 +156,8 @@ final class Dispatcher
             $this->lock((int) $ride->id);
 
             $fresh = BodaRide::whereKey($ride->id)->lockForUpdate()->first();
-            if ($fresh === null || $fresh->status !== RideStatus::Requested) {
+            if ($fresh === null || $fresh->status !== RideStatus::Requested
+                || ! User::whereKey($fresh->passenger_id)->where('status', true)->exists()) {
                 return null;
             }
 
@@ -173,18 +180,25 @@ final class Dispatcher
             $tariff = $this->tariffs->for((string) $fresh->brand, $fresh->class);
             $offered = DB::table('boda_ride_offers')->where('ride_id', $fresh->id)->pluck('rider_id')->map(fn ($id): int => (int) $id)->all();
 
-            $candidates = $this->presence->nearestAvailable(
+            // Worked out again for every offer, as riders move.
+            $candidates = $this->order->rank($this->presence->nearestAvailable(
                 (string) $fresh->brand,
                 $fresh->class,
                 $fresh->pickup_latitude,
                 $fresh->pickup_longitude,
                 $tariff['search_radius_km'],
-                (int) config('boda.max_candidates', 5),
+                DispatchOrder::poolSize(),
                 $offered,
                 (int) $fresh->passenger_id,
-            );
+            ));
 
             foreach ($candidates as $c) {
+                // Matching can race an accept, suspension or offline request.
+                // Skip locked candidates rather than retain locks in distance order.
+                if (! $this->candidateStillAvailable((int) $c['rider_id'], $fresh)) {
+                    continue;
+                }
+                $now = now();
                 // ON CONFLICT DO NOTHING: a rider taken by a parallel offer is
                 // skipped without aborting this transaction.
                 $inserted = DB::table('boda_ride_offers')->insertOrIgnore([
@@ -193,6 +207,8 @@ final class Dispatcher
                     'rider_id' => $c['rider_id'],
                     'status' => OfferStatus::Pending->value,
                     'distance_km' => $c['distance_km'],
+                    // A plain read of today's total: shown to the rider, frozen at accept.
+                    'commission' => $this->commissions->preview($fresh, (int) $c['rider_id'], $now),
                     'offered_at' => $now,
                     'expires_at' => $now->copy()->addSeconds($tariff['offer_seconds']),
                 ]);
@@ -288,15 +304,35 @@ final class Dispatcher
         }
 
         try {
-            $ride = DB::transaction(function () use ($rider, $offer): BodaRide {
+            $ride = DB::transaction(function () use ($rider, $offer): BodaRide|DispatchResult {
                 $this->lock((int) $offer->ride_id);
+                $requested = BodaRide::find($offer->ride_id);
+                $current = BodaRider::whereKey($rider->id)->lockForUpdate()->first();
+                $presence = BodaRiderPresence::where('rider_id', $rider->id)->sharedLock()->first();
+                if ($requested === null || $requested->status !== RideStatus::Requested || $current === null
+                    || $current->brand !== $requested->brand || $offer->brand !== $requested->brand
+                    || $current->class !== $requested->class || $current->user_id !== $rider->user_id) {
+                    throw new StaleTransition;
+                }
+                if (! $current->readyToRide()) {
+                    return DispatchResult::refused(403, 'Your licence and insurance must be verified and in date before you can ride.', 'not_ready_to_ride', ['missing' => $current->missingForRide()]);
+                }
+                if (BodaRide::where('rider_id', $current->id)->whereIn('status', RideStatus::RIDER_OPEN)->exists()) {
+                    return DispatchResult::refused(409, 'Finish your current ride before taking another.', 'already_on_a_ride');
+                }
+                if ($presence === null || ! $presence->online || $presence->brand !== $requested->brand
+                    || ! User::whereKey($current->user_id)->where('status', true)->exists()
+                    || ! User::whereKey($requested->passenger_id)->where('status', true)->exists()) {
+                    throw new StaleTransition;
+                }
+                // A blocked lock may have consumed the whole offer window.
                 $now = now();
 
                 $took = DB::table('boda_ride_offers')
                     ->where('id', $offer->id)
                     ->where('rider_id', $rider->id)
                     ->where('status', OfferStatus::Pending->value)
-                    ->where('expires_at', '>=', $now)
+                    ->where('expires_at', '>=', $now->format('Y-m-d H:i:s.u'))
                     ->update(['status' => OfferStatus::Accepted->value, 'responded_at' => $now]);
                 if ($took !== 1) {
                     throw new StaleTransition;
@@ -310,6 +346,10 @@ final class Dispatcher
                         'status' => RideStatus::Accepted->value,
                         'rider_id' => $rider->id,
                         'accepted_at' => $now,
+                        // Never more than the rider was offered; an offer made before
+                        // offers carried a commission gets today's preview instead.
+                        'commission_ceiling' => $offer->commission
+                            ?? $this->commissions->preview($requested, (int) $rider->id, $now),
                         'updated_at' => $now,
                     ]);
                 if ($assigned !== 1) {
@@ -323,7 +363,11 @@ final class Dispatcher
         } catch (UniqueConstraintViolationException) {
             return DispatchResult::refused(409, 'Finish your current ride before taking another.', 'already_on_a_ride');
         }
+        if ($ride instanceof DispatchResult) {
+            return $ride;
+        }
 
+        $this->withdrawForRider($rider, 'assigned_elsewhere');
         $this->presence->rideAssigned((int) $rider->id, (int) $ride->id);
         $this->changed((int) $ride->id, RideStatus::Accepted);
         $rider->loadMissing('user');
@@ -384,7 +428,7 @@ final class Dispatcher
                 'cancellation_reason' => $this->text($reason, 64),
                 'cancelled_at' => $now,
             ])->save();
-            $this->withdrawPending((int) $fresh->id);
+            $this->withdrawPending((int) $fresh->id, 'ride_cancelled');
             $changed = true;
 
             return $fresh;
@@ -404,7 +448,7 @@ final class Dispatcher
         $this->presence->rideReleased($fresh->rider_id !== null ? (int) $fresh->rider_id : null, (int) $fresh->id);
         $this->changed((int) $fresh->id, RideStatus::Cancelled);
         if ($fresh->rider_id !== null) {
-            $this->notify($this->riderUserId((int) $fresh->rider_id), 'Ride cancelled', 'The passenger cancelled the ride.', (int) $fresh->id);
+            $this->notifyCancellation($fresh, 'The passenger cancelled the ride.', 'passenger');
         }
 
         return DispatchResult::ok(['ride' => RideView::forPassenger($fresh)], 200, $fresh);
@@ -439,11 +483,7 @@ final class Dispatcher
             ])->save();
 
             // The accepted offer stays on record (and keeps this rider excluded), marked withdrawn.
-            DB::table('boda_ride_offers')
-                ->where('ride_id', $fresh->id)
-                ->where('rider_id', $rider->id)
-                ->where('status', OfferStatus::Accepted->value)
-                ->update(['status' => OfferStatus::Withdrawn->value, 'responded_at' => $now]);
+            app(OfferTransitions::class)->withdrawForRide((int) $fresh->id, 'rider_cancelled', (int) $rider->id, [OfferStatus::Accepted]);
             $changed = true;
 
             return $fresh;
@@ -500,14 +540,18 @@ final class Dispatcher
      *
      * @param  array<int, string>  $from
      */
-    public function cancelBySystem(BodaRide $ride, string $reason, array $from = RideStatus::PASSENGER_CANCELLABLE): DispatchResult
+    public function cancelBySystem(BodaRide $ride, string $reason, array $from = RideStatus::PASSENGER_CANCELLABLE, bool $requireInactivePassenger = false): DispatchResult
     {
         $changed = false;
 
-        $fresh = DB::transaction(function () use ($ride, $reason, $from, &$changed): BodaRide {
+        $fresh = DB::transaction(function () use ($ride, $reason, $from, $requireInactivePassenger, &$changed): BodaRide {
             $this->lock((int) $ride->id);
             $fresh = BodaRide::whereKey($ride->id)->lockForUpdate()->firstOrFail();
             if (! in_array($fresh->status->value, $from, true)) {
+                return $fresh;
+            }
+            // A sweep candidate may have been reactivated while waiting for this ride.
+            if ($requireInactivePassenger && User::whereKey($fresh->passenger_id)->where('status', true)->exists()) {
                 return $fresh;
             }
 
@@ -517,7 +561,7 @@ final class Dispatcher
                 'cancellation_reason' => $this->text($reason, 64),
                 'cancelled_at' => now(),
             ])->save();
-            $this->withdrawPending((int) $fresh->id);
+            $this->withdrawPending((int) $fresh->id, $reason === 'account_deleted' ? 'account_deleted' : 'system_cancelled');
             $changed = true;
 
             return $fresh;
@@ -531,7 +575,7 @@ final class Dispatcher
         $this->changed((int) $fresh->id, RideStatus::Cancelled);
         $this->notify((int) $fresh->passenger_id, 'Ride cancelled', 'Your ride was cancelled.', (int) $fresh->id);
         if ($fresh->rider_id !== null) {
-            $this->notify($this->riderUserId((int) $fresh->rider_id), 'Ride cancelled', 'The ride was cancelled.', (int) $fresh->id);
+            $this->notifyCancellation($fresh, 'The ride was cancelled.', 'system');
         }
 
         return DispatchResult::ok(['ride' => RideView::forPassenger($fresh)], 200, $fresh);
@@ -564,7 +608,15 @@ final class Dispatcher
         $this->presence->rideReleased((int) $fresh->rider_id, (int) $fresh->id);
         $this->changed((int) $fresh->id, RideStatus::Completed);
         $this->notify((int) $fresh->passenger_id, 'Ride complete', 'Your ride has been marked complete.', (int) $fresh->id);
-        $this->notify($this->riderUserId((int) $fresh->rider_id), 'Ride closed by support', 'Your ride was marked complete and its commission recorded.', (int) $fresh->id);
+        $this->notify(
+            $this->riderUserId((int) $fresh->rider_id),
+            'Ride closed by support',
+            'Your ride was marked complete and its commission recorded.',
+            (int) $fresh->id,
+            push: new PushPayload(type: 'ride', data: ['referenceId' => (string) $fresh->id], audience: 'rider'),
+            titleKey: 'notifications.boda.closed_by_support.title',
+            messageKey: 'notifications.boda.closed_by_support.body',
+        );
 
         return DispatchResult::ok(['ride' => RideView::forPassenger($fresh)], 200, $fresh);
     }
@@ -572,13 +624,40 @@ final class Dispatcher
     /**
      * boda:sweep. Ids first, then guarded per-ride calls.
      *
-     * @return array{advanced: int, no_rider: int, offline: int, not_ready: int, abandoned: int, stale_trips: int}
+     * @return array{advanced: int, no_rider: int, offline: int, not_ready: int, withdrawn: int, abandoned: int, stale_trips: int, missed_offers: int}
      */
     public function sweep(): array
     {
         BodaRideOffer::expireOverdue();
         $now = now();
-        $out = ['advanced' => 0, 'no_rider' => 0, 'offline' => 0, 'not_ready' => 0, 'abandoned' => 0, 'stale_trips' => 0];
+        $out = ['advanced' => 0, 'no_rider' => 0, 'offline' => 0, 'not_ready' => 0, 'withdrawn' => 0, 'abandoned' => 0, 'stale_trips' => 0, 'missed_offers' => 0];
+
+        // Repair deactivation crash gaps before choosing replacement riders.
+        $out = array_merge($out, $this->presence->sweep($now));
+
+        // Dispatch already skips them; this takes them off the map and tells them why.
+        foreach ($this->order->streakedOnline() as $riderId) {
+            try {
+                $out['missed_offers'] += (int) $this->offlineForMissedOffers($riderId);
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
+        $out['withdrawn'] = count(app(OfferTransitions::class)->reconcileUnavailable());
+
+        // Deletion commits before closeOut; recover only the waiting-ride gap.
+        $deletedPassengers = BodaRide::where('status', RideStatus::Requested->value)
+            ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('users')
+                ->whereColumn('users.id', 'boda_rides.passenger_id')
+                ->where('users.status', true)->whereNull('users.deleted_at'))
+            ->orderBy('id')->limit(500)->get();
+        foreach ($deletedPassengers as $ride) {
+            try {
+                $this->cancelBySystem($ride, 'account_deleted', [RideStatus::Requested->value], requireInactivePassenger: true);
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
 
         $stalled = BodaRide::where('status', RideStatus::Requested->value)
             ->whereNotExists(fn ($q) => $q->selectRaw('1')->from('boda_ride_offers as o')
@@ -604,9 +683,6 @@ final class Dispatcher
                 report($e);
             }
         }
-
-        // Silent riders, and riders no longer ready to ride (a document lapsed, or suspended): offline.
-        $out = array_merge($out, $this->presence->sweep($now));
 
         $abandoned = BodaRide::whereIn('status', [RideStatus::Accepted->value, RideStatus::Arrived->value])
             ->whereRaw('COALESCE(arrived_at, accepted_at) < ?', [$now->copy()->subMinutes((int) config('boda.abandon_minutes', 60))])
@@ -649,6 +725,60 @@ final class Dispatcher
         }
 
         return $out;
+    }
+
+    /** Re-checked under the rider's row lock, which accept and candidate selection also take. */
+    private function offlineForMissedOffers(int $riderId): bool
+    {
+        $rider = DB::transaction(function () use ($riderId): ?BodaRider {
+            $rider = BodaRider::whereKey($riderId)->lockForUpdate()->first();
+            if ($rider === null || ! $this->order->streaked($riderId)
+                || BodaRide::where('rider_id', $riderId)->whereIn('status', RideStatus::RIDER_OPEN)->exists()
+                || BodaRideOffer::where('rider_id', $riderId)->where('status', OfferStatus::Pending->value)->exists()) {
+                return null;
+            }
+            $this->presence->goOffline($rider, 'missed_offers');
+
+            return $rider;
+        });
+        if ($rider === null) {
+            return false;
+        }
+
+        $this->withdrawForRider($rider, 'rider_offline');
+        $this->notifyOffline($rider, 'missed_offers');
+
+        return true;
+    }
+
+    /** rider_offline: the rider was taken offline, and why. No ride to point at. */
+    private function notifyOffline(BodaRider $rider, string $reason): void
+    {
+        $missed = (int) config('boda.dispatch.missed_offers', 3);
+        try {
+            $user = User::find($rider->user_id);
+            if ($user === null) {
+                return;
+            }
+            // The stored copy is the push's English, so the two never drift.
+            $this->notifications->dispatch(
+                $user, NotificationType::Ride, __('notifications.boda.offline.title', [], 'en'),
+                __('notifications.boda.offline.'.$reason, ['count' => $missed], 'en'),
+                null, null, ['database', 'fcm'],
+                titleKey: 'notifications.boda.offline.title',
+                messageKey: 'notifications.boda.offline.'.$reason,
+                params: ['count' => $missed],
+                push: new PushPayload(
+                    type: 'rider_offline',
+                    data: ['reason' => $reason],
+                    audience: 'rider',
+                    collapseKey: 'rider_offline',
+                    dedupeKey: 'rider_offline:'.$rider->id.':'.now()->getTimestamp(),
+                ),
+            );
+        } catch (\Throwable $e) {
+            report($e);
+        }
     }
 
     /** @param  array<int, RideStatus>  $from */
@@ -711,21 +841,23 @@ final class Dispatcher
         return DispatchResult::ok(['ride' => RideView::forRider($fresh)], 200, $fresh);
     }
 
-    /** Inside the ride's lock: completed, cash paid, commission at the rate it was priced under, ledgered once. */
+    /** Inside the ride's lock: completed, cash paid, charged under its frozen policy, ledgered once. */
     private function markCompleted(BodaRide $fresh, CarbonInterface $now): void
     {
-        $commission = $fresh->commission_percent !== null
-            ? $this->pricing->commissionAt((float) $fresh->fare, (float) $fresh->commission_percent)
-            : $this->pricing->commission((float) $fresh->fare, (string) $fresh->brand, $fresh->class);
+        $riderId = (int) $fresh->rider_id;
+        // Ride lock, then the rider's money lock: the day total read below is current.
+        $this->ledger->lockRider($riderId);
+        $day = CommissionPolicy::day($now);
+        $charge = $this->commissions->charge($fresh, $riderId, $day);
 
         $fresh->forceFill([
             'status' => RideStatus::Completed,
             'completed_at' => $now,
-            'commission' => $commission,
+            'commission' => CommissionPolicy::kes($charge['cents']),
             'paid_at' => $now,
         ])->save();
 
-        $this->ledger->recordCashCommission($fresh);
+        $this->ledger->recordCashCommission($fresh, $day, $charge['capped']);
     }
 
     private function hasLiveOffer(int $rideId): bool
@@ -736,12 +868,50 @@ final class Dispatcher
             ->exists();
     }
 
-    private function withdrawPending(int $rideId): void
+    /** Forced removal, after any surrounding deactivation/accept transaction commits. */
+    public function withdrawForRider(BodaRider $rider, string $reason): void
     {
-        DB::table('boda_ride_offers')
-            ->where('ride_id', $rideId)
-            ->where('status', OfferStatus::Pending->value)
-            ->update(['status' => OfferStatus::Withdrawn->value, 'responded_at' => now()]);
+        DB::afterCommit(function () use ($rider, $reason): void {
+            try {
+                foreach (app(OfferTransitions::class)->withdrawForRider($rider, $reason) as $rideId) {
+                    $ride = BodaRide::find($rideId);
+                    if ($ride !== null && $ride->status === RideStatus::Requested) {
+                        $this->offerNext($ride);
+                    }
+                }
+            } catch (\Throwable $error) {
+                // The sweep repairs this gap; a committed action stays successful.
+                try {
+                    Log::warning('boda.offer_cleanup_failed', ['exception' => $error::class]);
+                } catch (\Throwable) {
+                }
+            }
+        });
+    }
+
+    private function withdrawPending(int $rideId, string $reason): void
+    {
+        app(OfferTransitions::class)->withdrawForRide($rideId, $reason);
+    }
+
+    /** Final database-only eligibility gate, after the existing location lookup. */
+    private function candidateStillAvailable(int $riderId, BodaRide $ride): bool
+    {
+        $query = BodaRider::whereKey($riderId);
+        $rider = DB::connection()->getDriverName() === 'pgsql'
+            ? $query->lock('FOR UPDATE SKIP LOCKED')->first()
+            : $query->lockForUpdate()->first();
+        if ($rider === null) {
+            return false;
+        }
+        $presence = BodaRiderPresence::where('rider_id', $riderId)->sharedLock()->first();
+
+        return $rider->brand === $ride->brand && $rider->class === $ride->class
+            && $rider->user_id !== $ride->passenger_id && $rider->readyToRide()
+            && $presence !== null && $presence->brand === $ride->brand && $presence->online
+            && User::whereKey($rider->user_id)->where('status', true)->exists()
+            && ! BodaRide::where('rider_id', $riderId)->whereIn('status', RideStatus::RIDER_OPEN)->exists()
+            && ! BodaRideOffer::where('rider_id', $riderId)->where('status', OfferStatus::Pending->value)->exists();
     }
 
     private function openRideIdFor(User $passenger): ?int
@@ -768,11 +938,7 @@ final class Dispatcher
     /** Serialises everything that touches one ride. Transaction-scoped. */
     private function lock(int $rideId): void
     {
-        if (DB::connection()->getDriverName() !== 'pgsql') {
-            return;
-        }
-
-        DB::statement('SELECT pg_advisory_xact_lock(?)', [(int) crc32("boda-ride:{$rideId}")]);
+        OfferTransitions::lockRide($rideId);
     }
 
     private function searchMinutes(): int
@@ -803,20 +969,69 @@ final class Dispatcher
         }
 
         $ride = $offer->ride;
+        $deadline = CarbonImmutable::instance($offer->expires_at);
         $this->notify(
             $riderUserId,
             'New ride request',
             'Pickup '.($ride?->pickup_address ?: 'nearby').' - KES '.number_format((float) ($ride?->fare ?? 0)).' cash.',
             (int) $offer->ride_id,
             ['fcm'],
+            push: new PushPayload(
+                type: 'ride_offer',
+                data: [
+                    'referenceId' => (string) $offer->ride_id,
+                    'offerId' => (string) $offer->id,
+                    'expiresAt' => $deadline->utc()->toIso8601String(),
+                ],
+                audience: 'rider',
+                dataOnly: true,
+                urgent: true,
+                expiresAt: $deadline,
+                condition: new DeliveryCondition('offer', (string) $offer->brand, (int) $offer->ride_id, (int) $offer->rider_id, (int) $offer->id, $deadline),
+                collapseKey: 'boda_offer_'.$offer->id,
+                notificationTag: 'boda_offer_'.$offer->id,
+                dedupeKey: 'boda_offer_'.$offer->id,
+            ),
+            titleKey: 'notifications.boda.offer.'.($ride?->pickup_address ? 'title' : 'title_no_address'),
+            messageKey: 'notifications.boda.offer.'.($ride?->dropoff_address ? 'body' : 'body_no_address'),
+            params: [
+                'fare' => number_format((float) ($ride?->fare ?? 0)),
+                'pickup' => (string) $ride?->pickup_address,
+                'dropoff' => (string) $ride?->dropoff_address,
+                'pickup_distance' => number_format(max(0, (float) $offer->distance_km) * 1000),
+                'distance' => number_format((float) ($ride?->distance_km ?? 0), 1),
+            ],
         );
 
         try {
-            $seconds = $this->tariffs->for((string) $ride?->brand, $ride?->class ?? RideClass::Boda)['offer_seconds'];
-            AdvanceBodaDispatch::dispatch((int) $offer->ride_id)->delay(now()->addSeconds($seconds + 1));
+            AdvanceBodaDispatch::dispatch((int) $offer->ride_id)->delay($deadline->addSecond())->afterCommit();
         } catch (\Throwable $e) {
             report($e);
         }
+    }
+
+    private function notifyCancellation(BodaRide $ride, string $message, string $cause): void
+    {
+        $deadline = CarbonImmutable::instance($ride->cancelled_at ?? now())->addMinutes(5);
+        $this->notify(
+            $this->riderUserId((int) $ride->rider_id),
+            'Ride cancelled',
+            $message,
+            (int) $ride->id,
+            push: new PushPayload(
+                type: 'ride_cancelled',
+                data: ['referenceId' => (string) $ride->id],
+                audience: 'rider',
+                urgent: true,
+                expiresAt: $deadline,
+                condition: new DeliveryCondition('cancelled', (string) $ride->brand, (int) $ride->id, (int) $ride->rider_id, null, $deadline),
+                collapseKey: 'boda_cancelled_'.$ride->id,
+                notificationTag: 'boda_cancelled_'.$ride->id,
+                dedupeKey: 'boda_cancelled_'.$ride->id,
+            ),
+            titleKey: 'notifications.boda.cancelled.title',
+            messageKey: 'notifications.boda.cancelled.'.$cause,
+        );
     }
 
     private function changed(int $rideId, RideStatus $status): void
@@ -829,8 +1044,17 @@ final class Dispatcher
     }
 
     /** @param  array<int, string>  $channels */
-    private function notify(?int $userId, string $title, string $message, int $rideId, array $channels = ['database', 'broadcast', 'fcm']): void
-    {
+    private function notify(
+        ?int $userId,
+        string $title,
+        string $message,
+        int $rideId,
+        array $channels = ['database', 'broadcast', 'fcm'],
+        ?PushPayload $push = null,
+        ?string $titleKey = null,
+        ?string $messageKey = null,
+        array $params = [],
+    ): void {
         if ($userId === null) {
             return;
         }
@@ -838,7 +1062,13 @@ final class Dispatcher
         try {
             $user = User::find($userId);
             if ($user !== null) {
-                $this->notifications->dispatch($user, NotificationType::Ride, $title, $message, (string) $rideId, null, $channels);
+                $this->notifications->dispatch(
+                    $user, NotificationType::Ride, $title, $message, (string) $rideId, null, $channels,
+                    titleKey: $titleKey,
+                    messageKey: $messageKey,
+                    params: $params,
+                    push: $push ?? new PushPayload(type: 'ride', data: ['referenceId' => (string) $rideId], audience: 'passenger'),
+                );
             }
         } catch (\Throwable $e) {
             report($e);

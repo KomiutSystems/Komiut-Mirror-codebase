@@ -7,11 +7,12 @@ namespace App\Events\Boda;
 use Illuminate\Broadcasting\InteractsWithSockets;
 use Illuminate\Broadcasting\PrivateChannel;
 use Illuminate\Contracts\Broadcasting\ShouldBroadcast;
+use Illuminate\Contracts\Events\ShouldDispatchAfterCommit;
 use Illuminate\Foundation\Events\Dispatchable;
 use Illuminate\Queue\SerializesModels;
 
 /** A ride offered to one rider, on their user channel. GET boda/rider/offer stays the source of truth. */
-class BodaRideOffered implements ShouldBroadcast
+class BodaRideOffered implements ShouldBroadcast, ShouldDispatchAfterCommit
 {
     use Dispatchable, InteractsWithSockets, SerializesModels;
 

@@ -15,7 +15,7 @@ use Illuminate\Http\Request;
 final class ApplicationView
 {
     /**
-     * The `application` object: {id, status, phone, plate, colour, items, ready_to_ride}.
+     * Applicant fields and declarations; current terms are distinct from the accepted version.
      * Controllers wrap it: ['application' => ApplicationView::forApplicant($a, $locale)].
      *
      * @return array<string, mixed>
@@ -38,6 +38,7 @@ final class ApplicationView
         }
 
         $rider = $application->rider_id !== null ? BodaRider::find($application->rider_id) : null;
+        $terms = app(Declarations::class)->policyFor($application->brand);
 
         return [
             'id' => (string) $application->id,
@@ -47,6 +48,11 @@ final class ApplicationView
             'colour' => $application->colour,
             'items' => $items,
             'ready_to_ride' => $rider !== null && $rider->readyToRide(),
+            'terms_accepted' => $application->terms_accepted_at !== null,
+            'safety_gear' => $application->safety_gear_declared_at !== null,
+            'terms_version' => $terms['version'],
+            'terms_url' => $terms['url'],
+            'accepted_terms_version' => $application->terms_version,
         ];
     }
 

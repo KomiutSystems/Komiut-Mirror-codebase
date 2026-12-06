@@ -6,12 +6,21 @@ use App\Brands\Brand;
 use App\Brands\BrandContext;
 use App\Brands\BrandRegistry;
 use App\Brands\Exceptions\BrandNotResolved;
+use App\Models\PersonalAccessToken;
+use App\Services\Auth\AccessTokenValidity;
+use App\Services\Routing\ResilientRouter;
+use App\Services\Routing\Router;
+use App\Services\Routing\RoutingState;
 use App\Services\Super\Money\LegacyPaymentSource;
 use App\Services\Super\Money\MysqlLegacyPaymentSource;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Http\Resources\Json\JsonResource;
 use Illuminate\Pagination\Paginator;
 use Illuminate\Support\Facades\Context;
+use Illuminate\Support\Facades\URL;
 use Illuminate\Support\ServiceProvider;
+use Laravel\Sanctum\PersonalAccessToken as SanctumPersonalAccessToken;
+use Laravel\Sanctum\Sanctum;
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -20,6 +29,9 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
+        $this->app->singleton(RoutingState::class);
+        $this->app->singleton(Router::class, ResilientRouter::class);
+
         // The brand catalogue is immutable and config-derived, so a singleton is
         // correct here — it holds no request state.
         $this->app->singleton(BrandRegistry::class, fn () => new BrandRegistry(config('brands', [])));
@@ -44,7 +56,12 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         // last_used_at at most every few minutes, not on every request.
-        \Laravel\Sanctum\Sanctum::usePersonalAccessTokenModel(\App\Models\PersonalAccessToken::class);
+        Sanctum::usePersonalAccessTokenModel(PersonalAccessToken::class);
+        // Only narrow Sanctum's decision: provider and explicit expiry failures
+        // must never be overridden by the app's longer token policy.
+        Sanctum::authenticateAccessTokensUsing(
+            static fn (SanctumPersonalAccessToken $token, bool $isValid): bool => $isValid && AccessTokenValidity::allows($token)
+        );
 
         // A relation lazy-loaded once per row of a list (an N+1) throws in tests
         // and local runs instead of reaching production as one query per row.
@@ -54,13 +71,13 @@ class AppServiceProvider extends ServiceProvider
 
         Paginator::useBootstrap();
         if (config('app.env') === 'production') {
-            \URL::forceScheme('https');
+            URL::forceScheme('https');
         }
 
         // The existing API returns bare payloads (e.g. {"vehicles":[...]}), not a
         // "data"-wrapped envelope. Disable Resource wrapping so wiring Resources
         // into controllers preserves the current response shape the apps expect.
-        \Illuminate\Http\Resources\Json\JsonResource::withoutWrapping();
+        JsonResource::withoutWrapping();
 
         $this->propagateBrandToQueuedJobs();
     }

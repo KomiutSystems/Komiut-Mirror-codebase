@@ -21,7 +21,7 @@ class BodaRiderPresence extends Model
 
     protected $keyType = 'int';
 
-    protected $fillable = ['rider_id', 'brand', 'online', 'latitude', 'longitude', 'heading', 'recorded_at'];
+    protected $fillable = ['rider_id', 'brand', 'online', 'latitude', 'longitude', 'heading', 'recorded_at', 'online_since', 'offline_reason'];
 
     protected $casts = [
         'rider_id' => 'integer',
@@ -30,6 +30,7 @@ class BodaRiderPresence extends Model
         'longitude' => 'float',
         'heading' => 'integer',
         'recorded_at' => 'datetime',
+        'online_since' => 'datetime',
     ];
 
     public function rider()

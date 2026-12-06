@@ -34,7 +34,7 @@ services:
       # only the app container publishes here.
       - webroot:/var/www/public:ro
 
-  # ONE worker per host, and there are TWO HOSTS -- i-00d1464f6cd417378 and
+  # One general worker per host, plus the urgent push consumer below. TWO HOSTS -- i-00d1464f6cd417378 and
   # i-04950fce92c11653c, both registered healthy in the ALB's target group, both
   # running this whole stack. So the fleet already has two workers and two
   # schedulers; this file describes one node of a pair, not the whole system.
@@ -60,6 +60,18 @@ services:
     # `php artisan <command>`.
     entrypoint: ["cli-entrypoint"]
     command: ["queue:work", "--sleep=0", "--tries=3", "--max-time=3600"]
+
+  # Only short-lived push jobs: normal dispatch/routing/build jobs cannot hold
+  # this consumer. retry_after=30s exceeds its 10s job timeout.
+  urgent-worker:
+    image: ${IMAGE}
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - storage:/var/www/storage
+    entrypoint: ["cli-entrypoint"]
+    command: ["queue:work", "urgent", "--queue=urgent", "--sleep=0", "--tries=3", "--timeout=10", "--max-time=3600"]
+    stop_grace_period: 15s
 
   scheduler:
     image: ${IMAGE}

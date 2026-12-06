@@ -7,7 +7,7 @@ namespace App\Console\Commands;
 use App\Services\Boda\Dispatcher;
 use Illuminate\Console\Command;
 
-/** Every minute: advance stalled rides, end searches past their deadline, offline silent and not-ready riders, cancel abandoned and stale rides. */
+/** Every minute: reconcile withdrawals, advance dispatch and close stale rides. */
 class BodaSweep extends Command
 {
     protected $signature = 'boda:sweep';
@@ -19,8 +19,8 @@ class BodaSweep extends Command
         $r = $dispatcher->sweep();
 
         $this->info(sprintf(
-            'advanced %d, no_rider %d, offline %d, not_ready %d, abandoned %d, stale_trips %d',
-            $r['advanced'], $r['no_rider'], $r['offline'], $r['not_ready'], $r['abandoned'], $r['stale_trips'],
+            'advanced %d, no_rider %d, offline %d, not_ready %d, withdrawn %d, abandoned %d, stale_trips %d, missed_offers %d',
+            $r['advanced'], $r['no_rider'], $r['offline'], $r['not_ready'], $r['withdrawn'], $r['abandoned'], $r['stale_trips'], $r['missed_offers'],
         ));
 
         return self::SUCCESS;

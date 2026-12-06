@@ -4,6 +4,16 @@ declare(strict_types=1);
 
 return [
 
+    // Enable only after the app supports data-only offers and rider_updates,
+    // and the owner has verified background / Doze behavior on real handsets.
+    'boda_push_v2' => (bool) env('BODA_PUSH_V2', false),
+
+    // Known roles are filtered immediately. Keep unregistered legacy devices
+    // reachable until registration coverage permits the owner to disable this.
+    'legacy_device_role_fallback' => (bool) env('NOTIFICATION_LEGACY_DEVICE_ROLE_FALLBACK', true),
+
+    'urgent_queue_max_age_seconds' => 5,
+
     /*
     |--------------------------------------------------------------------------
     | Duplicate-suppression window (minutes)

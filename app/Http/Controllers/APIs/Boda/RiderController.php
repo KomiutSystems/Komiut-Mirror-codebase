@@ -9,6 +9,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Boda\BodaRide;
 use App\Models\Boda\BodaRider;
 use App\Models\Boda\BodaRiderLedgerEntry;
+use App\Services\Boda\CommissionPolicy;
 use App\Services\Boda\Dispatcher;
 use App\Services\Boda\Presence;
 use App\Services\Boda\RiderLedger;
@@ -32,6 +33,7 @@ class RiderController extends Controller
         private readonly Presence $presence,
         private readonly RiderLedger $ledger,
         private readonly Dispatcher $dispatcher,
+        private readonly CommissionPolicy $commissions,
     ) {}
 
     /**
@@ -67,7 +69,9 @@ class RiderController extends Controller
      * and my live offer. `rider` is null when the caller has never applied.
      * `ready_to_ride` is false until approved with a verified, in-date licence
      * and insurance; `missing` says what is lacking (not_approved, licence,
-     * licence_expired, insurance, insurance_expired).
+     * licence_expired, insurance, insurance_expired). `commission` appears only
+     * once the daily cap is switched on: `credit` is money paid beyond what was
+     * owed; `paybill` is null until the brand's shortcode is provisioned.
      *
      * @authenticated
      *
@@ -77,21 +81,46 @@ class RiderController extends Controller
     {
         $rider = BodaRider::where('user_id', (int) auth()->id())->with('presence')->first();
         if ($rider === null) {
-            return response()->json(['rider' => null, 'balance' => 0.0, 'open_ride' => null, 'offer' => null, 'ready_to_ride' => false, 'missing' => []]);
+            return response()->json(['rider' => null, 'balance' => 0.0, 'open_ride' => null, 'offer' => null, 'ready_to_ride' => false, 'missing' => [], 'intro_seen_at' => null]);
         }
 
         $openId = $this->presence->openRideIdFor($rider);
         $open = $openId !== null ? BodaRide::with('passenger')->find($openId) : null;
         $offer = $rider->isApproved() && $open === null ? $this->dispatcher->currentOfferFor($rider) : null;
 
-        return response()->json([
+        $me = [
             'rider' => RideView::rider($rider),
             'balance' => $this->ledger->balance((int) $rider->id),
             'open_ride' => $open !== null ? RideView::forRider($open) : null,
             'offer' => $offer !== null ? RideView::offer($offer) : null,
             'ready_to_ride' => $rider->readyToRide(),
             'missing' => $rider->missingForRide(),
-        ]);
+            'intro_seen_at' => $rider->intro_seen_at?->copy()->utc()->toIso8601String(),
+        ];
+        // The app turns its in-app fee screens on when this key appears, so it waits for the switch.
+        if (config('boda.commission_cap_enabled', false)) {
+            $me['commission'] = $this->commissions->terms($rider) + [
+                // Debt not tied to a day is already in owed; credit never goes below zero.
+                'credit' => CommissionPolicy::kes(max(0, $this->ledger->unappliedCents((int) $rider->id))),
+                'paybill' => null,
+            ];
+        }
+
+        return response()->json($me);
+    }
+
+    /** Record the caller's first intro acknowledgement, without changing rider eligibility. */
+    public function introSeen(): JsonResponse
+    {
+        $query = BodaRider::where('user_id', (int) auth()->id());
+        // One conditional write also serializes simultaneous first acknowledgements.
+        (clone $query)->whereNull('intro_seen_at')->update(['intro_seen_at' => now()]);
+        $rider = $query->first();
+        if ($rider === null) {
+            return response()->json(['error' => 'You are not registered as a rider.', 'reason' => 'not_a_rider'], 403);
+        }
+
+        return response()->json(['intro_seen_at' => $rider->intro_seen_at?->copy()->utc()->toIso8601String()]);
     }
 
     /**
@@ -122,6 +151,9 @@ class RiderController extends Controller
                 'missing' => $rider->missingForRide(),
             ], 403);
         }
+        if (config('boda.require_intro', false) && $rider->intro_seen_at === null) {
+            return response()->json(['error' => 'Read the rider introduction before going online.', 'reason' => 'intro_not_seen'], 403);
+        }
 
         $v = Validator::make($request->all(), $this->positionRules());
         if ($v->fails()) {
@@ -151,6 +183,7 @@ class RiderController extends Controller
         }
 
         $this->presence->goOffline($rider);
+        $this->dispatcher->withdrawForRider($rider, 'rider_offline');
 
         return response()->json(['rider' => RideView::rider($rider->load('presence'))]);
     }
@@ -167,6 +200,8 @@ class RiderController extends Controller
      * @bodyParam latitude number required Example: -1.2864
      * @bodyParam longitude number required Example: 36.825
      * @bodyParam fixed_at string When the GPS fix was taken (ISO 8601). Defaults to now. Example: 2026-12-03T10:00:00+03:00
+     * @bodyParam accuracy number GPS accuracy in metres (0-5000). Example: 8
+     * @bodyParam speed number GPS speed in km/h (0-200). Example: 22
      *
      * @response 202 {"accepted": true, "ride_id": 812, "recorded_at": "2026-12-03T07:00:00+00:00"}
      */
@@ -178,7 +213,11 @@ class RiderController extends Controller
             return response()->json(['error' => 'You are not registered as a rider.', 'reason' => 'not_a_rider'], 403);
         }
 
-        $v = Validator::make($request->all(), $this->positionRules() + ['fixed_at' => 'nullable|date']);
+        $v = Validator::make($request->all(), $this->positionRules() + [
+            'fixed_at' => 'nullable|date',
+            'accuracy' => 'nullable|numeric|between:0,5000',
+            'speed' => 'nullable|numeric|between:0,200',
+        ]);
         if ($v->fails()) {
             return response()->json(['errors' => $v->messages()], 400);
         }
@@ -186,7 +225,14 @@ class RiderController extends Controller
         // In the app's zone: the column has no offset, so a +03:00 fix must be converted before it is written.
         $fixedAt = $request->filled('fixed_at') ? Carbon::parse((string) $request->input('fixed_at'))->setTimezone((string) config('app.timezone')) : null;
         // A late, older fix (a phone flushing its queue) is refused inside: it must not move the rider backwards.
-        $r = $this->presence->report($rider, (float) $request->input('latitude'), (float) $request->input('longitude'), $fixedAt);
+        $r = $this->presence->report(
+            $rider,
+            (float) $request->input('latitude'),
+            (float) $request->input('longitude'),
+            $fixedAt,
+            $request->filled('accuracy') ? (float) $request->input('accuracy') : null,
+            $request->filled('speed') ? (float) $request->input('speed') : null,
+        );
 
         return response()->json(['accepted' => $r->accepted, 'ride_id' => $r->rideId, 'recorded_at' => $r->presence->recorded_at?->toIso8601String()], 202);
     }
@@ -196,13 +242,15 @@ class RiderController extends Controller
      *
      * `balance` is what the platform owes me (+) or I owe it (-): each cash
      * ride adds minus its commission; payouts and adjustments settle it.
-     * `today` counts completed rides since midnight Nairobi time.
+     * `today` counts completed rides since midnight Nairobi time; `takings`
+     * equals `gross`, `paid`/`owed` are today's commission settled and not,
+     * `cap_left` what today's cap still leaves (null while no cap applies).
      *
      * @authenticated
      *
      * @queryParam page integer Example: 1
      *
-     * @response 200 {"balance": -90.0, "today": {"rides": 3, "gross": 600.0, "commission": 90.0, "net": 510.0}, "entries": [{"id": 9, "kind": "cash_commission", "amount": -30.0, "ride_id": 812, "note": null, "created_at": "2026-12-03T07:20:00+00:00"}], "current_page": 1, "last_page": 1, "total": 1}
+     * @response 200 {"balance": -54.0, "today": {"rides": 3, "gross": 600.0, "commission": 54.0, "net": 546.0, "takings": 600.0, "paid": 0.0, "owed": 54.0, "cap_left": 146.0}, "entries": [{"id": 9, "kind": "cash_commission", "amount": -18.0, "ride_id": 812, "note": null, "created_at": "2026-12-03T07:20:00+00:00"}], "current_page": 1, "last_page": 1, "total": 1}
      */
     public function earnings(Request $request): JsonResponse
     {
@@ -220,7 +268,7 @@ class RiderController extends Controller
 
         return response()->json([
             'balance' => $this->ledger->balance((int) $rider->id),
-            'today' => $this->ledger->today((int) $rider->id),
+            'today' => $this->ledger->today((int) $rider->id) + ['cap_left' => $this->commissions->capLeft($rider, now())],
             'entries' => collect($page->items())->map(fn (BodaRiderLedgerEntry $e): array => [
                 'id' => (int) $e->id,
                 'kind' => $e->kind,

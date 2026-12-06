@@ -4,13 +4,11 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\APIs\Super\Boda;
 
-use App\Enums\Boda\OfferStatus;
 use App\Enums\Boda\RiderStatus;
 use App\Enums\Boda\RideStatus;
 use App\Http\Controllers\Concerns\PaginatesResults;
 use App\Http\Controllers\Controller;
 use App\Models\Boda\BodaRide;
-use App\Models\Boda\BodaRideOffer;
 use App\Models\Boda\BodaRider;
 use App\Models\User;
 use App\Services\Boda\Dispatcher;
@@ -114,6 +112,7 @@ class RidersController extends Controller
      * @authenticated
      *
      * @urlParam id integer required Example: 4
+     *
      * @bodyParam reason string Optional note. Example: Documents checked
      *
      * @response {"rider": {"id": 4, "status": "approved"}}
@@ -132,6 +131,7 @@ class RidersController extends Controller
      * @authenticated
      *
      * @urlParam id integer required Example: 4
+     *
      * @bodyParam reason string Example: Licence photo unreadable
      *
      * @response {"rider": {"id": 4, "status": "rejected", "status_reason": "Licence photo unreadable"}}
@@ -150,6 +150,7 @@ class RidersController extends Controller
      * @authenticated
      *
      * @urlParam id integer required Example: 4
+     *
      * @bodyParam reason string Example: Passenger complaint under review
      *
      * @response {"rider": {"id": 4, "status": "suspended"}, "open_ride_id": null}
@@ -167,6 +168,7 @@ class RidersController extends Controller
      * @authenticated
      *
      * @urlParam id integer required Example: 4
+     *
      * @bodyParam reason string Example: Complaint closed
      *
      * @response {"rider": {"id": 4, "status": "approved"}}
@@ -242,18 +244,13 @@ class RidersController extends Controller
     private function afterSuspend(BodaRider $rider): ?int
     {
         try {
-            app(Presence::class)->goOffline($rider);
+            app(Presence::class)->goOffline($rider, 'not_ready_to_ride');
         } catch (\Throwable $e) {
             report($e);
         }
 
         try {
-            $offer = BodaRideOffer::where('rider_id', $rider->id)
-                ->where('status', OfferStatus::Pending->value)
-                ->first();
-            if ($offer !== null) {
-                app(Dispatcher::class)->decline($rider, $offer);
-            }
+            app(Dispatcher::class)->withdrawForRider($rider, 'rider_suspended');
         } catch (\Throwable $e) {
             report($e);
         }

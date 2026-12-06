@@ -4,11 +4,9 @@ declare(strict_types=1);
 
 namespace App\Services\Boda;
 
-use App\Enums\Boda\OfferStatus;
 use App\Enums\Boda\RideStatus;
 use App\Models\Boda\BodaApplication;
 use App\Models\Boda\BodaRide;
-use App\Models\Boda\BodaRideOffer;
 use App\Models\Boda\BodaRider;
 use App\Services\Boda\Onboarding\Retention;
 use App\Services\Boda\Onboarding\SessionEligibility;
@@ -70,6 +68,7 @@ final class AccountDeletion
 
         DB::table('boda_rider_presence')->where('rider_id', $riderId)->update([
             'online' => false,
+            'online_since' => null,
             'latitude' => null,
             'longitude' => null,
             'updated_at' => now(),
@@ -111,10 +110,7 @@ final class AccountDeletion
     {
         $rider = BodaRider::where('user_id', $userId)->first();
         if ($rider !== null) {
-            $offer = BodaRideOffer::where('rider_id', $rider->id)->where('status', OfferStatus::Pending->value)->first();
-            if ($offer !== null) {
-                $this->dispatcher->decline($rider, $offer);
-            }
+            $this->dispatcher->withdrawForRider($rider, 'account_deleted');
 
             $ride = BodaRide::where('rider_id', $rider->id)->whereIn('status', RideStatus::RIDER_OPEN)->first();
             if ($ride !== null) {

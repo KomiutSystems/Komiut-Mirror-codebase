@@ -8,6 +8,7 @@ use Closure;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Context;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
@@ -43,7 +44,7 @@ class IdempotentRequest
 
     private const LOCK_SECONDS = 30;
 
-    public function handle(Request $request, Closure $next): Response
+    public function handle(Request $request, Closure $next, ?string $scope = null): Response
     {
         $key = trim((string) $request->header('Idempotency-Key', ''));
 
@@ -63,6 +64,16 @@ class IdempotentRequest
             $request->path(),
             hash('sha256', $key),
         );
+
+        // Opt-in for new brand-scoped endpoints; preserve every legacy key.
+        // Use only the server-resolved brand, never a body/header assertion.
+        if ($scope === 'brand') {
+            $brand = Context::get('brand');
+            if (! is_string($brand) || $brand === '') {
+                return $next($request);
+            }
+            $cacheKey .= ':brand:'.hash('sha256', $brand);
+        }
 
         if (($stored = Cache::get($cacheKey)) !== null) {
             return $this->replay($stored);

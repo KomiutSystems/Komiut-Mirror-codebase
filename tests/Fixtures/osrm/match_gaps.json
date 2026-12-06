@@ -1,0 +1,623 @@
+{
+  "code": "Ok",
+  "matchings": [
+    {
+      "confidence": 0.6861069702,
+      "legs": [
+        {
+          "steps": [],
+          "weight": 10.5,
+          "summary": "",
+          "duration": 10.5,
+          "distance": 74.9
+        },
+        {
+          "steps": [],
+          "weight": 10.3,
+          "summary": "",
+          "duration": 10.3,
+          "distance": 74.9
+        },
+        {
+          "steps": [],
+          "weight": 12.4,
+          "summary": "",
+          "duration": 12.4,
+          "distance": 75
+        },
+        {
+          "steps": [],
+          "weight": 12.4,
+          "summary": "",
+          "duration": 12.4,
+          "distance": 74.7
+        },
+        {
+          "steps": [],
+          "weight": 12.2,
+          "summary": "",
+          "duration": 12.2,
+          "distance": 74.9
+        },
+        {
+          "steps": [],
+          "weight": 12.2,
+          "summary": "",
+          "duration": 12.2,
+          "distance": 74.9
+        },
+        {
+          "steps": [],
+          "weight": 20.4,
+          "summary": "",
+          "duration": 20.4,
+          "distance": 75
+        },
+        {
+          "steps": [],
+          "weight": 10.3,
+          "summary": "",
+          "duration": 10.3,
+          "distance": 75
+        },
+        {
+          "steps": [],
+          "weight": 10.5,
+          "summary": "",
+          "duration": 10.5,
+          "distance": 75
+        },
+        {
+          "steps": [],
+          "weight": 10.4,
+          "summary": "",
+          "duration": 10.4,
+          "distance": 74.9
+        },
+        {
+          "steps": [],
+          "weight": 10.5,
+          "summary": "",
+          "duration": 10.5,
+          "distance": 75
+        },
+        {
+          "steps": [],
+          "weight": 10.3,
+          "summary": "",
+          "duration": 10.3,
+          "distance": 74.9
+        },
+        {
+          "steps": [],
+          "weight": 10.5,
+          "summary": "",
+          "duration": 10.5,
+          "distance": 75
+        },
+        {
+          "steps": [],
+          "weight": 10.4,
+          "summary": "",
+          "duration": 10.4,
+          "distance": 74.9
+        },
+        {
+          "steps": [],
+          "weight": 10.4,
+          "summary": "",
+          "duration": 10.4,
+          "distance": 75.1
+        },
+        {
+          "steps": [],
+          "weight": 9.7,
+          "summary": "",
+          "duration": 9.7,
+          "distance": 74.7
+        }
+      ],
+      "weight_name": "routability",
+      "weight": 183.4,
+      "duration": 183.4,
+      "distance": 1198.8
+    },
+    {
+      "confidence": 0.9539311313,
+      "legs": [
+        {
+          "steps": [],
+          "weight": 9,
+          "summary": "",
+          "duration": 9,
+          "distance": 74.7
+        },
+        {
+          "steps": [],
+          "weight": 9,
+          "summary": "",
+          "duration": 9,
+          "distance": 74.7
+        },
+        {
+          "steps": [],
+          "weight": 8.9,
+          "summary": "",
+          "duration": 8.9,
+          "distance": 74.7
+        },
+        {
+          "steps": [],
+          "weight": 9,
+          "summary": "",
+          "duration": 9,
+          "distance": 74.6
+        },
+        {
+          "steps": [],
+          "weight": 9,
+          "summary": "",
+          "duration": 9,
+          "distance": 74.8
+        },
+        {
+          "steps": [],
+          "weight": 8.9,
+          "summary": "",
+          "duration": 8.9,
+          "distance": 74.6
+        },
+        {
+          "steps": [],
+          "weight": 9,
+          "summary": "",
+          "duration": 9,
+          "distance": 74.8
+        },
+        {
+          "steps": [],
+          "weight": 10.9,
+          "summary": "",
+          "duration": 10.9,
+          "distance": 74.7
+        },
+        {
+          "steps": [],
+          "weight": 9,
+          "summary": "",
+          "duration": 9,
+          "distance": 74.7
+        },
+        {
+          "steps": [],
+          "weight": 13.1,
+          "summary": "",
+          "duration": 13.1,
+          "distance": 74.8
+        },
+        {
+          "steps": [],
+          "weight": 8.9,
+          "summary": "",
+          "duration": 8.9,
+          "distance": 74.6
+        },
+        {
+          "steps": [],
+          "weight": 9,
+          "summary": "",
+          "duration": 9,
+          "distance": 74.7
+        },
+        {
+          "steps": [],
+          "weight": 8.9,
+          "summary": "",
+          "duration": 8.9,
+          "distance": 74.7
+        },
+        {
+          "steps": [],
+          "weight": 9,
+          "summary": "",
+          "duration": 9,
+          "distance": 74.6
+        },
+        {
+          "steps": [],
+          "weight": 8.9,
+          "summary": "",
+          "duration": 8.9,
+          "distance": 74.7
+        },
+        {
+          "steps": [],
+          "weight": 8.4,
+          "summary": "",
+          "duration": 8.4,
+          "distance": 69.6
+        }
+      ],
+      "weight_name": "routability",
+      "weight": 148.9,
+      "duration": 148.9,
+      "distance": 1190
+    }
+  ],
+  "tracepoints": [
+    {
+      "waypoint_index": 0,
+      "matchings_index": 0,
+      "name": "Moi Avenue",
+      "alternatives_count": 0,
+      "location": [
+        36.823004,
+        -1.282995
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 1,
+      "matchings_index": 0,
+      "name": "Moi Avenue",
+      "alternatives_count": 0,
+      "location": [
+        36.822477,
+        -1.282574
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 2,
+      "matchings_index": 0,
+      "name": "Moi Avenue",
+      "alternatives_count": 0,
+      "location": [
+        36.821948,
+        -1.282156
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 3,
+      "matchings_index": 0,
+      "name": "Tubman Road",
+      "alternatives_count": 0,
+      "location": [
+        36.821398,
+        -1.282281
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 4,
+      "matchings_index": 0,
+      "name": "Kimathi Street",
+      "alternatives_count": 0,
+      "location": [
+        36.821569,
+        -1.282848
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 5,
+      "matchings_index": 0,
+      "name": "Kimathi Street",
+      "alternatives_count": 0,
+      "location": [
+        36.822094,
+        -1.283271
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 6,
+      "matchings_index": 0,
+      "name": "Kimathi Street",
+      "alternatives_count": 0,
+      "location": [
+        36.822638,
+        -1.283667
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 7,
+      "matchings_index": 0,
+      "name": "Kenyatta Avenue",
+      "alternatives_count": 0,
+      "location": [
+        36.822506,
+        -1.283994
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 8,
+      "matchings_index": 0,
+      "name": "Kenyatta Avenue",
+      "alternatives_count": 0,
+      "location": [
+        36.821897,
+        -1.284285
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 9,
+      "matchings_index": 0,
+      "name": "Kenyatta Avenue",
+      "alternatives_count": 0,
+      "location": [
+        36.821293,
+        -1.284586
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 10,
+      "matchings_index": 0,
+      "name": "Kenyatta Avenue",
+      "alternatives_count": 0,
+      "location": [
+        36.820688,
+        -1.284883
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 11,
+      "matchings_index": 0,
+      "name": "Kenyatta Avenue",
+      "alternatives_count": 0,
+      "location": [
+        36.820094,
+        -1.285203
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 12,
+      "matchings_index": 0,
+      "name": "Kenyatta Avenue",
+      "alternatives_count": 0,
+      "location": [
+        36.819501,
+        -1.285523
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 13,
+      "matchings_index": 0,
+      "name": "Kenyatta Avenue",
+      "alternatives_count": 0,
+      "location": [
+        36.818909,
+        -1.285847
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 14,
+      "matchings_index": 0,
+      "name": "Kenyatta Avenue",
+      "alternatives_count": 0,
+      "location": [
+        36.818308,
+        -1.286152
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 15,
+      "matchings_index": 0,
+      "name": "Kenyatta Avenue",
+      "alternatives_count": 2,
+      "location": [
+        36.817703,
+        -1.286452
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 16,
+      "matchings_index": 0,
+      "name": "Uhuru Highway",
+      "alternatives_count": 10,
+      "location": [
+        36.81769,
+        -1.286994
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 0,
+      "matchings_index": 1,
+      "name": "Uhuru Highway",
+      "alternatives_count": 0,
+      "location": [
+        36.817991,
+        -1.287598
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 1,
+      "matchings_index": 1,
+      "name": "Uhuru Highway",
+      "alternatives_count": 0,
+      "location": [
+        36.81829,
+        -1.288203
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 2,
+      "matchings_index": 1,
+      "name": "Uhuru Highway",
+      "alternatives_count": 0,
+      "location": [
+        36.818586,
+        -1.288809
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 3,
+      "matchings_index": 1,
+      "name": "Uhuru Highway",
+      "alternatives_count": 0,
+      "location": [
+        36.818871,
+        -1.28942
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 4,
+      "matchings_index": 1,
+      "name": "Uhuru Highway",
+      "alternatives_count": 0,
+      "location": [
+        36.819168,
+        -1.290025
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 5,
+      "matchings_index": 1,
+      "name": "Uhuru Highway",
+      "alternatives_count": 0,
+      "location": [
+        36.81946,
+        -1.290634
+      ],
+      "distance": 0.1112921137
+    },
+    {
+      "waypoint_index": 6,
+      "matchings_index": 1,
+      "name": "Uhuru Highway",
+      "alternatives_count": 0,
+      "location": [
+        36.819756,
+        -1.291239
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 7,
+      "matchings_index": 1,
+      "name": "Uhuru Highway",
+      "alternatives_count": 0,
+      "location": [
+        36.820072,
+        -1.291836
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 8,
+      "matchings_index": 1,
+      "name": "Uhuru Highway",
+      "alternatives_count": 0,
+      "location": [
+        36.820388,
+        -1.292432
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 9,
+      "matchings_index": 1,
+      "name": "Haile Selassie Roundabout",
+      "alternatives_count": 0,
+      "location": [
+        36.820425,
+        -1.292928
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 10,
+      "matchings_index": 1,
+      "name": "Uhuru Highway",
+      "alternatives_count": 0,
+      "location": [
+        36.820113,
+        -1.292437
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 11,
+      "matchings_index": 1,
+      "name": "Uhuru Highway",
+      "alternatives_count": 0,
+      "location": [
+        36.819818,
+        -1.291831
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 12,
+      "matchings_index": 1,
+      "name": "Uhuru Highway",
+      "alternatives_count": 0,
+      "location": [
+        36.819529,
+        -1.291221
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 13,
+      "matchings_index": 1,
+      "name": "Uhuru Highway",
+      "alternatives_count": 0,
+      "location": [
+        36.819221,
+        -1.290621
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 14,
+      "matchings_index": 1,
+      "name": "Uhuru Highway",
+      "alternatives_count": 0,
+      "location": [
+        36.818922,
+        -1.290017
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 15,
+      "matchings_index": 1,
+      "name": "Uhuru Highway",
+      "alternatives_count": 0,
+      "location": [
+        36.818631,
+        -1.289408
+      ],
+      "distance": 0
+    },
+    {
+      "waypoint_index": 16,
+      "matchings_index": 1,
+      "name": "Uhuru Highway",
+      "alternatives_count": 5,
+      "location": [
+        36.818358,
+        -1.288842
+      ],
+      "distance": 0
+    }
+  ]
+}

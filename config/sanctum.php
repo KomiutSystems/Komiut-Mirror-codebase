@@ -1,5 +1,8 @@
 <?php
 
+use Illuminate\Cookie\Middleware\EncryptCookies;
+use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
+use Laravel\Sanctum\Http\Middleware\AuthenticateSession;
 use Laravel\Sanctum\Sanctum;
 
 return [
@@ -47,23 +50,26 @@ return [
     */
 
     /*
-     * A GLOBAL CEILING on token life, in minutes. 24 hours.
-     *
-     * This was null, which means "never expires" — and every call site that
-     * issued a token (dashboard login, social login, driver login) passed no
-     * explicit expiry, so every token this system had ever minted was immortal.
-     * A token leaked from a phone, a proxy log or a stolen laptop stayed valid
-     * forever, and nothing short of a manual delete could stop it.
-     *
-     * A ceiling here is defence in depth: it applies even to a future call site
-     * that forgets to set one, because Sanctum treats a token with no
-     * expires_at as expiring this many minutes after creation. Call sites that
-     * DO set an expiry (driver sign-in) keep their own, shorter one.
+     * Finite outer ceiling for authentication AND sanctum:prune-expired.
+     * Newly marked app tokens can last seven days. AccessTokenValidity adds
+     * the shorter age bound for staff and every unmarked/legacy token, so
+     * raising this ceiling cannot revive an old token expired after 24h.
+     * A 24h outer ceiling would also prune valid app tokens after two days.
      *
      * First-party session cookies are unaffected — those are governed by
      * config/session.php.
      */
-    'expiration' => (int) env('SANCTUM_EXPIRATION', 1440),
+    'expiration' => 10080,
+
+    /*
+     * Preserve SANCTUM_EXPIRATION as the staff/legacy age limit. The shared
+     * policy preserves the previous scalar integer conversion, capped at 24h.
+     * A zero/missing value now uses 24h instead of being unbounded; a negative
+     * value refuses staff/legacy tokens until corrected. Staff also receive
+     * explicit expires_at.
+     * Rebuild the config cache with the matching lifetime callback deployed.
+     */
+    'short_expiration' => env('SANCTUM_EXPIRATION', 1440),
 
     /*
      * Sanctum stamps personal_access_tokens.last_used_at during authentication.
@@ -87,8 +93,8 @@ return [
     */
 
     'middleware' => [
-        'authenticate_session' => Laravel\Sanctum\Http\Middleware\AuthenticateSession::class,
-        'encrypt_cookies' => Illuminate\Cookie\Middleware\EncryptCookies::class,
-        'validate_csrf_token' => Illuminate\Foundation\Http\Middleware\PreventRequestForgery::class,
+        'authenticate_session' => AuthenticateSession::class,
+        'encrypt_cookies' => EncryptCookies::class,
+        'validate_csrf_token' => PreventRequestForgery::class,
     ],
 ];

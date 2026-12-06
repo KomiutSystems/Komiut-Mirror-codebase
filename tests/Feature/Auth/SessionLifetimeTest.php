@@ -6,8 +6,11 @@ namespace Tests\Feature\Auth;
 
 use App\Enums\UserType;
 use App\Models\FirebaseToken;
+use App\Models\PersonalAccessToken;
 use App\Models\User;
+use App\Services\Auth\AccessTokenLifetime;
 use App\Services\Auth\TokenPair;
+use Illuminate\Support\Carbon;
 use Laravel\Sanctum\Sanctum;
 use PHPUnit\Framework\Attributes\Test;
 use Spatie\Permission\Models\Role;
@@ -51,7 +54,7 @@ final class SessionLifetimeTest extends QueueTestCase
         // with poor signal. Being logged out there costs real time.
         $pair = TokenPair::issue($this->crew(), 'test');
 
-        $expires = \Illuminate\Support\Carbon::parse($pair['expires_at']);
+        $expires = Carbon::parse($pair['expires_at']);
 
         $this->assertTrue($expires->greaterThan(now()->addDays(6)), 'a week, not a day');
         $this->assertTrue($expires->lessThan(now()->addDays(8)));
@@ -62,12 +65,14 @@ final class SessionLifetimeTest extends QueueTestCase
     {
         $u = $this->makeUser([], null);
         $u->forceFill(['type' => UserType::Passenger])->save();
+        $u->assignRole(Role::findOrCreate('User', 'web'));
 
         $pair = TokenPair::issue($u->fresh(), 'test');
 
         $this->assertTrue(
-            \Illuminate\Support\Carbon::parse($pair['expires_at'])->greaterThan(now()->addDays(6))
+            Carbon::parse($pair['expires_at'])->greaterThan(now()->addDays(6))
         );
+        $this->assertSame(AccessTokenLifetime::MOBILE_POLICY, PersonalAccessToken::findToken($pair['access_token'])->expiry_policy);
     }
 
     #[Test]
@@ -76,25 +81,22 @@ final class SessionLifetimeTest extends QueueTestCase
         // An admin token opens the takings and the tills that decide where fares
         // land. A stolen admin phone is a much bigger prize than a driver's, and
         // staff sign in at a desk on a keyboard — the cheapest re-login here.
+        $this->travelTo(now()->startOfSecond());
+        config(['sanctum.short_expiration' => 1440]);
         $world = $this->makeWorld();
 
         $pair = TokenPair::issue($this->staff($world), 'test');
 
-        $expires = $pair['expires_at'] === null
-            ? null
-            : \Illuminate\Support\Carbon::parse($pair['expires_at']);
-
-        $this->assertTrue(
-            $expires === null || $expires->lessThan(now()->addDays(2)),
-            'staff keep the configured short lifetime'
-        );
+        $this->assertSame(now()->addDay()->toIso8601String(), $pair['expires_at']);
+        $this->assertTrue(PersonalAccessToken::findToken($pair['access_token'])->expires_at->equalTo(now()->addDay()));
     }
 
     #[Test]
-    public function holding_a_role_is_enough_to_be_treated_as_staff(): void
+    public function holding_a_staff_role_is_enough_to_keep_the_short_lifetime(): void
     {
-        // `type` is one nullable column. Someone carrying a role has dashboard
-        // capability whatever that column says.
+        // `type` alone does not describe the account's staff capability.
+        $this->travelTo(now()->startOfSecond());
+        config(['sanctum.short_expiration' => 1440]);
         $world = $this->makeWorld();
         $u = $this->makeUser([], $world['sacco']);
         $u->forceFill(['type' => UserType::Passenger])->save();
@@ -103,8 +105,8 @@ final class SessionLifetimeTest extends QueueTestCase
 
         $pair = TokenPair::issue($u->fresh(), 'test');
 
-        $expires = $pair['expires_at'] === null ? null : \Illuminate\Support\Carbon::parse($pair['expires_at']);
-        $this->assertTrue($expires === null || $expires->lessThan(now()->addDays(2)));
+        $this->assertSame(now()->addDay()->toIso8601String(), $pair['expires_at']);
+        $this->assertTrue(PersonalAccessToken::findToken($pair['access_token'])->expires_at->equalTo(now()->addDay()));
     }
 
     #[Test]
@@ -114,8 +116,8 @@ final class SessionLifetimeTest extends QueueTestCase
         $pair = TokenPair::issue($this->crew(), 'test');
 
         $this->assertTrue(
-            \Illuminate\Support\Carbon::parse($pair['refresh_expires_at'])
-                ->greaterThan(\Illuminate\Support\Carbon::parse($pair['expires_at']))
+            Carbon::parse($pair['refresh_expires_at'])
+                ->greaterThan(Carbon::parse($pair['expires_at']))
         );
     }
 

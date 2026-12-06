@@ -7,6 +7,9 @@ namespace App\Notifications;
 use App\Enums\NotificationType;
 use App\Notifications\Channels\FcmChannel;
 use App\Notifications\Channels\SmsChannel;
+use App\Services\Boda\BodaPushDeliveryGuard;
+use App\Services\Notifications\PushPayload;
+use Carbon\CarbonImmutable;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\BroadcastMessage;
@@ -30,6 +33,11 @@ class PlatformNotification extends Notification implements ShouldQueue
 {
     use Queueable;
 
+    // Defaults also apply when a pre-deploy queued notification is unserialized.
+    public ?PushPayload $push = null;
+
+    public ?CarbonImmutable $pushCreatedAt = null;
+
     /**
      * @param  array<int, string>  $channels  any of: database, broadcast, fcm, sms, mail
      */
@@ -46,7 +54,10 @@ class PlatformNotification extends Notification implements ShouldQueue
         public readonly ?string $titleKey = null,
         public readonly ?string $messageKey = null,
         public readonly array $params = [],
+        ?PushPayload $push = null,
     ) {
+        $this->push = $push;
+        $this->pushCreatedAt = $push !== null ? CarbonImmutable::now() : null;
         // Enqueue only after the surrounding DB transaction commits, so a push or
         // email failure can never roll back the payment that triggered this.
         $this->afterCommit();
@@ -70,7 +81,51 @@ class PlatformNotification extends Notification implements ShouldQueue
     /** @return array<string, mixed> */
     public function toDatabase(object $notifiable): array
     {
-        return $this->payload();
+        return $this->push === null ? $this->payload() : $this->payload() + [
+            '_pushDedupeKey' => $this->push->dedupeIdentity(($this->referenceId ?? '').'|'.$this->title),
+        ];
+    }
+
+    public function pushIdentity(): string
+    {
+        // Without a semantic event key, do not extend the legacy dedupe window
+        // to the receipt retention period or suppress repeat generic messages.
+        return $this->push->dedupeIdentity((string) $this->id);
+    }
+
+    public function viaConnections(): array
+    {
+        return $this->push?->urgent ? [FcmChannel::class => 'urgent'] : [];
+    }
+
+    public function viaQueues(): array
+    {
+        return $this->push?->urgent ? [FcmChannel::class => 'urgent'] : [];
+    }
+
+    public function retryUntil(): ?CarbonImmutable
+    {
+        // Laravel creates one wrapper per channel. Keep mixed-channel history
+        // persistent; shouldSend separately suppresses its stale FCM fanout.
+        return $this->push !== null && $this->channels === ['fcm']
+            ? $this->push->deadline($this->pushCreatedAt ?? CarbonImmutable::now()) : null;
+    }
+
+    public function shouldSend(object $notifiable, string $channel): bool
+    {
+        if ($channel !== FcmChannel::class || $this->push === null) {
+            return true;
+        }
+        if (($this->push->modernOnly ?? false) && ! config('notifications.boda_push_v2', false)) {
+            return false;
+        }
+        $createdAt = $this->pushCreatedAt ?? CarbonImmutable::now();
+        if ($this->push->deadline($createdAt)->lte(CarbonImmutable::now()->addSecond())) {
+            return false;
+        }
+
+        return $this->push->condition === null
+            || app(BodaPushDeliveryGuard::class)->deadlineFor((int) $notifiable->getKey(), $this->push->condition) !== null;
     }
 
     public function toBroadcast(object $notifiable): BroadcastMessage
