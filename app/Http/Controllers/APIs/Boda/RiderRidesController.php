@@ -202,8 +202,8 @@ class RiderRidesController extends Controller
     /**
      * Complete the trip
      *
-     * Completing confirms the passenger paid the fare in cash. The platform's
-     * commission is added to what I owe (see earnings).
+     * The passenger pays the fare to me directly, however we agree. Completing
+     * adds the platform's commission to what I owe (see earnings).
      *
      * @authenticated
      *

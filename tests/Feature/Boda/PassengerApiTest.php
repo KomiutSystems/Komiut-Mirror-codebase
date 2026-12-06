@@ -132,7 +132,7 @@ final class PassengerApiTest extends QueueTestCase
 
         $this->postJson(self::API.'/rides', $this->trip(['payment_method' => 'wallet']))
             ->assertStatus(400)
-            ->assertJsonPath('errors.payment_method.0', 'Boda rides are paid in cash for now.');
+            ->assertJsonPath('errors.payment_method.0', 'Boda fares are paid to the rider directly.');
 
         $this->postJson(self::API.'/rides', $this->trip(['pickup_latitude' => -90.5, 'pickup_longitude' => 180.5]))
             ->assertStatus(400)

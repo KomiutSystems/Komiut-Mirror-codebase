@@ -24,8 +24,8 @@ use Illuminate\Support\Facades\Validator;
 /**
  * @group Boda — passenger rides
  *
- * On-demand boda rides. The fare is quoted upfront and is what the passenger
- * pays, in cash, to the rider. A request is offered to one nearby rider at a
+ * On-demand boda rides. The fare is quoted upfront and the passenger pays it
+ * to the rider directly, however the two agree; Komiut never handles it. A request is offered to one nearby rider at a
  * time; poll `rides/current` (or listen on `private-boda.ride.{id}`) for the
  * rider accepting, arriving, starting and completing, and on
  * `private-boda.ride.{id}.passenger` for the rider's live position.
@@ -128,7 +128,7 @@ class PassengerRidesController extends Controller
             'class' => 'nullable|string|in:'.RideClass::Boda->value,
             'expected_fare' => 'nullable|numeric|min:0',
         ], [
-            'payment_method.in' => 'Boda rides are paid in cash for now.',
+            'payment_method.in' => 'Boda fares are paid to the rider directly.',
         ]);
         if ($v->fails()) {
             return response()->json(['errors' => $v->messages()], 400);

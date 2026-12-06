@@ -71,7 +71,7 @@ final class Dispatcher
 
         $payment = RidePayment::tryFrom((string) ($trip['payment_method'] ?? RidePayment::Cash->value));
         if ($payment === null) {
-            return DispatchResult::refused(422, 'Boda rides are paid in cash for now.', 'payment_unsupported');
+            return DispatchResult::refused(422, 'Boda fares are paid to the rider directly.', 'payment_unsupported');
         }
 
         $pLat = (float) $trip['pickup_latitude'];
@@ -835,7 +835,7 @@ final class Dispatcher
         if ($to === RideStatus::Arrived) {
             $this->notify((int) $fresh->passenger_id, 'Your rider has arrived: '.$rider->plate, 'Your rider is waiting at the pickup point.', (int) $fresh->id);
         } elseif ($to === RideStatus::Completed) {
-            $this->notify((int) $fresh->passenger_id, 'Ride complete', 'You have arrived. Please pay KES '.number_format((float) $fresh->fare).' in cash.', (int) $fresh->id);
+            $this->notify((int) $fresh->passenger_id, 'Ride complete', 'You have arrived. Pay the rider KES '.number_format((float) $fresh->fare).'.', (int) $fresh->id);
         }
 
         return DispatchResult::ok(['ride' => RideView::forRider($fresh)], 200, $fresh);
@@ -973,7 +973,7 @@ final class Dispatcher
         $this->notify(
             $riderUserId,
             'New ride request',
-            'Pickup '.($ride?->pickup_address ?: 'nearby').' - KES '.number_format((float) ($ride?->fare ?? 0)).' cash.',
+            'Pickup '.($ride?->pickup_address ?: 'nearby').' - KES '.number_format((float) ($ride?->fare ?? 0)).'.',
             (int) $offer->ride_id,
             ['fcm'],
             push: new PushPayload(
