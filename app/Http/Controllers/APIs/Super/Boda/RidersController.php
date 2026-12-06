@@ -244,7 +244,7 @@ class RidersController extends Controller
     private function afterSuspend(BodaRider $rider): ?int
     {
         try {
-            app(Presence::class)->goOffline($rider);
+            app(Presence::class)->goOffline($rider, 'not_ready_to_ride');
         } catch (\Throwable $e) {
             report($e);
         }

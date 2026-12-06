@@ -44,9 +44,10 @@ final class Presence
         return $this->run('online', fn (PresenceIndex $i): PingResult => $i->goOnline($rider, $lat, $lng, now()))->presence;
     }
 
-    public function goOffline(BodaRider $rider): void
+    /** $reason: no_location, not_ready_to_ride, rest_required or missed_offers; null when the rider chose to. */
+    public function goOffline(BodaRider $rider, ?string $reason = null): void
     {
-        $this->run('offline', fn (PresenceIndex $i) => $i->goOffline($rider));
+        $this->run('offline', fn (PresenceIndex $i) => $i->goOffline($rider, $reason));
     }
 
     /** A position fix. Does not change online; a future fix is capped at now. */

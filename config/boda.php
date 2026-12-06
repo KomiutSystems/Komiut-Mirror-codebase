@@ -58,7 +58,7 @@ return [
         'new_rider_rides' => max(0, (int) env('BODA_DISPATCH_NEW_RIDER_RIDES', 10)),
         'missed_offers' => max(0, (int) env('BODA_DISPATCH_MISSED_OFFERS', 3)),
         // Nearest riders ranked per offer, so a band at a busy stage is seen whole.
-        'pool' => max(1, (int) env('BODA_DISPATCH_POOL', 30)),
+        'pool' => max(1, (int) env('BODA_DISPATCH_POOL', 20)),
     ],
 
     'currency' => 'KES',

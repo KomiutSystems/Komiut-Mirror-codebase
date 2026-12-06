@@ -14,6 +14,7 @@ use App\Services\Boda\Presence;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
+use Laravel\Sanctum\Sanctum;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Queues\QueueTestCase;
 
@@ -136,6 +137,38 @@ final class DispatchOrderTest extends QueueTestCase
         Notification::assertSentTo($rider->user, PlatformNotification::class, fn (PlatformNotification $n): bool => $n->push?->type === 'rider_offline'
             && $n->push->data === ['reason' => 'missed_offers'] && $n->push->audience === 'rider'
             && $n->referenceId === null && $n->messageKey === 'notifications.boda.offline.missed_offers');
+        $this->assertSame('We took you offline', __('notifications.boda.offline.title', [], 'en'));
+        $this->assertSame("You missed 3 trip requests in a row. Go online again when you're ready.", __('notifications.boda.offline.missed_offers', ['count' => 3], 'en'));
+        $this->assertSame('Tumekuondoa mtandaoni', __('notifications.boda.offline.title', [], 'sw'));
+    }
+
+    #[Test]
+    public function me_says_why_until_the_rider_goes_online_or_offline_themselves(): void
+    {
+        Bus::fake();
+        $rider = $this->riderNearPickup(0.3);
+        $this->waitingSince($rider, 1);
+        $this->missOffers($rider, 3);
+        $this->boda()->sweep();
+
+        Sanctum::actingAs($rider->user);
+        $this->getJson('/api/v1/auth/boda/rider/me')->assertOk()
+            ->assertJsonPath('rider.online', false)
+            ->assertJsonPath('rider.offline_reason', 'missed_offers');
+
+        $this->postJson('/api/v1/auth/boda/rider/offline')->assertOk();
+        $this->getJson('/api/v1/auth/boda/rider/me')->assertJsonPath('rider.offline_reason', null);
+
+        $lat = $this->pickupLat + 0.3 / 111.195;
+        app(Presence::class)->goOnline($rider, $lat, $this->pickupLng);
+        $this->missOffers($rider, 3);
+        $this->assertSame(1, $this->boda()->sweep()['missed_offers']);
+        $this->getJson('/api/v1/auth/boda/rider/me')->assertJsonPath('rider.offline_reason', 'missed_offers');
+
+        app(Presence::class)->goOnline($rider, $lat, $this->pickupLng);
+        $this->getJson('/api/v1/auth/boda/rider/me')->assertOk()
+            ->assertJsonPath('rider.online', true)
+            ->assertJsonPath('rider.offline_reason', null);
     }
 
     #[Test]

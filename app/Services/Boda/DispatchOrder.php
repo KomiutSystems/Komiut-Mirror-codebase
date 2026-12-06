@@ -30,7 +30,7 @@ final class DispatchOrder
     /** Nearest riders to fetch per offer. */
     public static function poolSize(): int
     {
-        return max((int) config('boda.max_candidates', 5), (int) config('boda.dispatch.pool', 30));
+        return max((int) config('boda.max_candidates', 5), (int) config('boda.dispatch.pool', 20));
     }
 
     /**

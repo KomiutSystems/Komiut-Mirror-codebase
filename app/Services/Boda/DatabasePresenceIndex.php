@@ -23,9 +23,9 @@ final class DatabasePresenceIndex implements PresenceIndex
         return new PingResult(true, $p, $this->openRideIdFor((int) $rider->id));
     }
 
-    public function goOffline(BodaRider $rider): void
+    public function goOffline(BodaRider $rider, ?string $reason = null): void
     {
-        BodaRiderPresence::where('rider_id', $rider->id)->update(['online' => false, 'online_since' => null, 'updated_at' => now()]);
+        BodaRiderPresence::where('rider_id', $rider->id)->update(['online' => false, 'online_since' => null, 'offline_reason' => $reason, 'updated_at' => now()]);
     }
 
     public function ping(BodaRider $rider, float $lat, float $lng, CarbonInterface $at, ?CarbonInterface $fixedAt): PingResult
@@ -101,13 +101,13 @@ final class DatabasePresenceIndex implements PresenceIndex
             ->where('online', true)
             ->where(fn ($q) => $q->whereNull('recorded_at')
                 ->orWhere('recorded_at', '<', $now->copy()->subSeconds((int) config('boda.offline_after_seconds', 120))))
-            ->update(['online' => false, 'online_since' => null, 'updated_at' => $now]);
+            ->update(['online' => false, 'online_since' => null, 'offline_reason' => 'no_location', 'updated_at' => $now]);
 
         // A document expired or was unverified (or the rider was suspended): off the map.
         $notReady = DB::table('boda_rider_presence')
             ->where('online', true)
             ->whereIn('rider_id', fn ($q) => BodaRider::whereNotReadyToRide($q->select('boda_riders.id')->from('boda_riders')))
-            ->update(['online' => false, 'online_since' => null, 'updated_at' => $now]);
+            ->update(['online' => false, 'online_since' => null, 'offline_reason' => 'not_ready_to_ride', 'updated_at' => $now]);
 
         return ['offline' => $offline, 'not_ready' => $notReady];
     }
@@ -160,7 +160,9 @@ final class DatabasePresenceIndex implements PresenceIndex
         if ($online !== null) {
             $values['online'] = $online;
             $values['online_since'] = $online ? now() : null;
+            $values['offline_reason'] = null;
             $update[] = 'online';
+            $update[] = 'offline_reason';
             // Only the offline-to-online edge restarts the wait; a repeated online keeps it.
             $update['online_since'] = $online
                 ? DB::raw('CASE WHEN boda_rider_presence.online AND boda_rider_presence.online_since IS NOT NULL THEN boda_rider_presence.online_since ELSE excluded.online_since END')

@@ -737,7 +737,7 @@ final class Dispatcher
                 || BodaRideOffer::where('rider_id', $riderId)->where('status', OfferStatus::Pending->value)->exists()) {
                 return null;
             }
-            $this->presence->goOffline($rider);
+            $this->presence->goOffline($rider, 'missed_offers');
 
             return $rider;
         });

@@ -83,12 +83,16 @@ final class RedisPresenceIndex implements PresenceIndex
         return new PingResult(true, $this->model($rider, $lat, $lng, $heading, $at->getTimestamp(), $online), $rideId);
     }
 
-    public function goOffline(BodaRider $rider): void
+    public function goOffline(BodaRider $rider, ?string $reason = null): void
     {
         $id = (int) $rider->id;
 
         // Postgres first: a persist ping that read it earlier then finds ver moved.
-        $this->persistOffline([$id => $this->held($id)], now());
+        $this->persistOffline([$id => $this->held($id)], now(), $reason);
+        if ($reason === null) {
+            // Already offline by the server: the rider's own offline clears the reason.
+            DB::table('boda_rider_presence')->where('rider_id', $id)->whereNotNull('offline_reason')->update(['offline_reason' => null]);
+        }
 
         $this->multi(function ($tx) use ($rider, $id): void {
             $tx->zrem($this->geoKey($rider->brand, $this->classOf($rider)), (string) $id);
@@ -315,7 +319,7 @@ final class RedisPresenceIndex implements PresenceIndex
             }
         }
 
-        $offline = $this->takeOffline($riders, $now);
+        $offline = $this->takeOffline($riders, $now, 'no_location');
 
         // A document expired or was unverified (or the rider was suspended): off the map.
         $notReady = DB::table('boda_rider_presence as p')
@@ -326,7 +330,7 @@ final class RedisPresenceIndex implements PresenceIndex
             ->mapWithKeys(fn ($row): array => [(int) $row->id => (new BodaRider)->forceFill(['id' => (int) $row->id, 'brand' => $row->brand, 'class' => $row->class])])
             ->all();
 
-        return ['offline' => $offline, 'not_ready' => $this->takeOffline($notReady, $now)];
+        return ['offline' => $offline, 'not_ready' => $this->takeOffline($notReady, $now, 'not_ready_to_ride')];
     }
 
     public function riderForUser(int $userId): ?BodaRider
@@ -450,7 +454,7 @@ final class RedisPresenceIndex implements PresenceIndex
      *
      * @param  array<int, BodaRider>  $riders  by id
      */
-    private function takeOffline(array $riders, CarbonInterface $now): int
+    private function takeOffline(array $riders, CarbonInterface $now, string $reason): int
     {
         if ($riders === []) {
             return 0;
@@ -462,7 +466,7 @@ final class RedisPresenceIndex implements PresenceIndex
         }
 
         // Postgres first, as in goOffline.
-        $switched = $this->persistOffline($held, $now);
+        $switched = $this->persistOffline($held, $now, $reason);
 
         $this->unmap($riders);
         $this->multi(function ($tx) use ($riders): void {
@@ -481,7 +485,7 @@ final class RedisPresenceIndex implements PresenceIndex
      *
      * @param  array<int, ?array{lat: float, lng: float, heading: int, recorded_at: int, online: bool}>  $held  by rider id
      */
-    private function persistOffline(array $held, CarbonInterface $now): int
+    private function persistOffline(array $held, CarbonInterface $now, ?string $reason): int
     {
         foreach ($held as $id => $h) {
             if ($h === null) {
@@ -497,7 +501,7 @@ final class RedisPresenceIndex implements PresenceIndex
         return DB::table('boda_rider_presence')
             ->whereIn('rider_id', array_keys($held))
             ->where('online', true)
-            ->update(['online' => false, 'online_since' => null, 'updated_at' => $now]);
+            ->update(['online' => false, 'online_since' => null, 'offline_reason' => $reason, 'updated_at' => $now]);
     }
 
     /** @param  array<int, BodaRider>  $riders  by id */

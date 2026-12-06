@@ -121,6 +121,8 @@ final class RideView
             'longitude' => $presence?->longitude,
             'recorded_at' => self::time($presence?->recorded_at),
             'approved_at' => self::time($rider->approved_at),
+            // Why the server last took the rider offline; null once they go online or offline themselves.
+            'offline_reason' => ($presence?->online ?? false) ? null : $presence?->offline_reason,
         ];
     }
 

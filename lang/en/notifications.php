@@ -10,8 +10,8 @@ return [
 
     'boda' => [
         'offline' => [
-            'title' => "You're offline",
-            'missed_offers' => "You missed :count ride offers in a row, so we took you offline. Go online again when you're ready.",
+            'title' => 'We took you offline',
+            'missed_offers' => "You missed :count trip requests in a row. Go online again when you're ready.",
         ],
         'withdrawn' => [
             'title' => 'Ride offer withdrawn',

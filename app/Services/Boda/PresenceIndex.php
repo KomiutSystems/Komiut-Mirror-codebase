@@ -14,7 +14,8 @@ interface PresenceIndex
 {
     public function goOnline(BodaRider $rider, float $lat, float $lng, CarbonInterface $at): PingResult;
 
-    public function goOffline(BodaRider $rider): void;
+    /** $reason is why the server took the rider offline (me.rider.offline_reason); null when the rider chose to. */
+    public function goOffline(BodaRider $rider, ?string $reason = null): void;
 
     /** A fix at $at. With $fixedAt older than the held fix it is refused (accepted=false), nothing written. */
     public function ping(BodaRider $rider, float $lat, float $lng, CarbonInterface $at, ?CarbonInterface $fixedAt): PingResult;

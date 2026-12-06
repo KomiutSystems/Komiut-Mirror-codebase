@@ -292,8 +292,12 @@ final class RedisPresenceTest extends QueueTestCase
         $this->goOnlineNearPickup($rider, 0.6);
         $this->assertTrue(BodaRiderPresence::findOrFail($rider->id)->online_since->eq($since), 'Online while online keeps the wait.');
 
-        $this->presence()->goOffline($rider);
+        $this->presence()->goOffline($rider, 'missed_offers');
         $this->assertNull(BodaRiderPresence::findOrFail($rider->id)->online_since);
+        $this->assertSame('missed_offers', BodaRiderPresence::findOrFail($rider->id)->offline_reason);
+        // The rider's own offline, while already offline, clears it.
+        $this->presence()->goOffline($rider);
+        $this->assertNull(BodaRiderPresence::findOrFail($rider->id)->offline_reason);
         $this->assertFalse($this->onMap($rider));
         $p = BodaRiderPresence::findOrFail($rider->id);
         $this->assertFalse($p->online);
@@ -332,6 +336,9 @@ final class RedisPresenceTest extends QueueTestCase
         $this->assertNull(BodaRiderPresence::findOrFail($silent->id)->online_since);
         $this->assertNull(BodaRiderPresence::findOrFail($lapsed->id)->online_since);
         $this->assertNotNull(BodaRiderPresence::findOrFail($live->id)->online_since);
+        $this->assertSame('no_location', BodaRiderPresence::findOrFail($silent->id)->offline_reason);
+        $this->assertSame('not_ready_to_ride', BodaRiderPresence::findOrFail($lapsed->id)->offline_reason);
+        $this->assertNull(BodaRiderPresence::findOrFail($live->id)->offline_reason);
         $this->assertFalse(BodaRiderPresence::findOrFail($lapsed->id)->online);
         $this->assertTrue(BodaRiderPresence::findOrFail($live->id)->online);
 
