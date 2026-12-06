@@ -19,6 +19,9 @@ class BodaRiderLedgerEntry extends Model
 
     public const ADJUSTMENT = 'adjustment';
 
+    /** The rider paid Komiut's fee by M-Pesa: +amount, reference commission_payment:{payment id}. */
+    public const COMMISSION_PAYMENT = 'commission_payment';
+
     protected $table = 'boda_rider_ledger';
 
     protected $fillable = ['brand', 'rider_id', 'ride_id', 'kind', 'amount', 'reference', 'note', 'created_by'];

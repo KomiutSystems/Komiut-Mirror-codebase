@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\APIs\Boda\RiderCommissionPaymentsController;
 use App\Http\Controllers\APIs\Boda\RiderController;
 use App\Http\Controllers\APIs\Boda\RiderDaysController;
 use App\Http\Controllers\APIs\Boda\RiderRidesController;
@@ -24,6 +25,8 @@ Route::post('boda/rider/location', [RiderController::class, 'location'])
     ->withoutMiddleware(ThrottleRequests::class.':api');
 Route::get('boda/rider/earnings', [RiderController::class, 'earnings'])->middleware('auth:sanctum');
 Route::get('boda/rider/days', [RiderDaysController::class, 'index'])->middleware('auth:sanctum');
+Route::post('boda/rider/commission/payments', [RiderCommissionPaymentsController::class, 'store'])->middleware([...$bodaWrite, 'throttle:6,1,boda-pay']);
+Route::get('boda/rider/commission/payments/{payment}', [RiderCommissionPaymentsController::class, 'show'])->middleware('auth:sanctum')->whereNumber('payment');
 Route::get('boda/rider/days/{date}', [RiderDaysController::class, 'show'])->middleware('auth:sanctum')->where('date', '\d{4}-\d{2}-\d{2}');
 
 Route::get('boda/rider/offer', [RiderRidesController::class, 'offer'])->middleware('auth:sanctum');

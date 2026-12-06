@@ -67,6 +67,34 @@ return [
     // requested from then on freeze the brand's daily cap. Flip at cutover.
     'commission_cap_enabled' => (bool) env('BODA_COMMISSION_CAP_ENABLED', false),
 
+    // Riders paying Komiut's fee by M-Pesa (STK prompt), to Komiut's own
+    // shortcode per brand. Never the wallet float's credentials. A brand with no
+    // shortcode refuses payments with mpesa_unavailable.
+    'commission_payments' => [
+        'live' => (bool) env('BODA_MPESA_LIVE', true),
+        // The prompt's life on the phone: payment_pending only inside it.
+        'prompt_seconds' => 120,
+        // Pending past this is timed_out (still waiting, never a failure).
+        'expire_seconds' => 150,
+        'lookback_hours' => 48,
+        // A send no callback claims closes after this; a timed-out prompt leaves me.payment then too.
+        'unclaimed_minutes' => 15,
+        'brands' => [
+            'komiut' => [
+                'short_code' => env('KOMIUT_BODA_MPESA_SHORT_CODE'),
+                'consumer_key' => env('KOMIUT_BODA_MPESA_CONSUMER_KEY'),
+                'consumer_secret' => env('KOMIUT_BODA_MPESA_CONSUMER_SECRET'),
+                'pass_key' => env('KOMIUT_BODA_MPESA_PASS_KEY'),
+            ],
+            'safiri' => [
+                'short_code' => env('SAFIRI_BODA_MPESA_SHORT_CODE'),
+                'consumer_key' => env('SAFIRI_BODA_MPESA_CONSUMER_KEY'),
+                'consumer_secret' => env('SAFIRI_BODA_MPESA_CONSUMER_SECRET'),
+                'pass_key' => env('SAFIRI_BODA_MPESA_PASS_KEY'),
+            ],
+        ],
+    ],
+
     // Enable only after the intro backfill and upgraded app adoption.
     'require_intro' => (bool) env('BODA_REQUIRE_INTRO', false),
 

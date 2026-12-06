@@ -9,6 +9,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Boda\BodaRide;
 use App\Models\Boda\BodaRider;
 use App\Models\Boda\BodaRiderLedgerEntry;
+use App\Services\Boda\CommissionPayments;
 use App\Services\Boda\CommissionPolicy;
 use App\Services\Boda\Dispatcher;
 use App\Services\Boda\Presence;
@@ -34,6 +35,7 @@ class RiderController extends Controller
         private readonly RiderLedger $ledger,
         private readonly Dispatcher $dispatcher,
         private readonly CommissionPolicy $commissions,
+        private readonly CommissionPayments $payments,
     ) {}
 
     /**
@@ -104,6 +106,11 @@ class RiderController extends Controller
                 'credit' => CommissionPolicy::kes(max(0, $this->ledger->unappliedCents((int) $rider->id))),
                 'paybill' => null,
             ];
+            // Earlier days only; today's running fee is in earnings.today.
+            $owed = $this->ledger->owedBefore((int) $rider->id, CommissionPolicy::day(now()));
+            $me['owed'] = $owed['cents'] > 0 ? ['amount' => CommissionPolicy::kes($owed['cents']), 'currency' => config('boda.currency', 'KES'), 'date' => $owed['date'], 'days' => $owed['days']] : null;
+            $waiting = $this->payments->waiting((int) $rider->id);
+            $me['payment'] = $waiting !== null ? $this->payments->view($waiting) : null;
         }
 
         return response()->json($me);

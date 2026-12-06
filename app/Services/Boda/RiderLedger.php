@@ -263,6 +263,26 @@ final class RiderLedger
     }
 
     /**
+     * Earlier Nairobi days still owed (today's running fee excluded), plus any
+     * debit not tied to a day. Net of credit, since credit settles days first.
+     *
+     * @return array{cents: int, date: ?string, days: int}
+     */
+    public function owedBefore(int $riderId, string $today): array
+    {
+        $row = DB::table('boda_rider_days')->where('rider_id', $riderId)->where('day', '<', $today)
+            ->whereColumn('commission_cents', '>', 'paid_cents')
+            ->selectRaw('coalesce(sum(commission_cents - paid_cents), 0) as owed, min(day) as oldest, count(*) as days')
+            ->first();
+
+        return [
+            'cents' => (int) $row->owed + max(0, -$this->unappliedCents($riderId)),
+            'date' => $row->oldest !== null ? substr((string) $row->oldest, 0, 10) : null,
+            'days' => (int) $row->days,
+        ];
+    }
+
+    /**
      * One entry per Nairobi date from $from to $to inclusive, newest first.
      *
      * @return list<array<string, mixed>>
@@ -272,17 +292,103 @@ final class RiderLedger
         $rows = DB::table('boda_rider_days')->where('rider_id', $riderId)
             ->whereBetween('day', [$from, $to])->get()
             ->keyBy(fn ($r): string => substr((string) $r->day, 0, 10));
+        $payments = $this->paymentsByDay($riderId, $from, $to);
 
         $out = [];
         for ($d = CarbonImmutable::parse($to); $d->toDateString() >= $from; $d = $d->subDay()) {
-            $out[] = self::dayView($d->toDateString(), $rows->get($d->toDateString()));
+            $out[] = self::dayView($d->toDateString(), $rows->get($d->toDateString()), $payments[$d->toDateString()] ?? []);
         }
 
         return $out;
     }
 
-    /** @return array<string, mixed> */
-    public static function dayView(string $date, ?object $row): array
+    /**
+     * What still pays each day, by ledger entry: allocations replayed in order,
+     * a negative one (a correction) undoing the newest positive ones first.
+     *
+     * @return array<string, array<int, int>> day => [ledger_id => cents], days ascending
+     */
+    public function standing(int $riderId, string $from, string $to): array
+    {
+        $rows = DB::table('boda_rider_allocations')->where('rider_id', $riderId)->whereBetween('day', [$from, $to])
+            ->orderBy('id')->get(['day', 'ledger_id', 'amount_cents']);
+        $stacks = [];
+        foreach ($rows as $r) {
+            $day = substr((string) $r->day, 0, 10);
+            $cents = (int) $r->amount_cents;
+            if ($cents > 0) {
+                $stacks[$day][] = [(int) $r->ledger_id, $cents];
+
+                continue;
+            }
+            $undo = -$cents;
+            while ($undo > 0 && ($stacks[$day] ?? []) !== []) {
+                $top = (int) array_key_last($stacks[$day]);
+                $take = min($undo, $stacks[$day][$top][1]);
+                $stacks[$day][$top][1] -= $take;
+                $undo -= $take;
+                if ($stacks[$day][$top][1] === 0) {
+                    array_pop($stacks[$day]);
+                }
+            }
+        }
+
+        $out = [];
+        foreach ($stacks as $day => $stack) {
+            foreach ($stack as [$ledgerId, $cents]) {
+                $out[$day][$ledgerId] = ($out[$day][$ledgerId] ?? 0) + $cents;
+            }
+        }
+        ksort($out);
+
+        return $out;
+    }
+
+    /**
+     * M-Pesa fee payments still paying each day: the part standing on that day
+     * (see standing()), not the whole transfer.
+     *
+     * @return array<string, list<array<string, mixed>>>
+     */
+    public function paymentsByDay(int $riderId, string $from, string $to): array
+    {
+        $standing = $this->standing($riderId, $from, $to);
+        $ledgerIds = [];
+        foreach ($standing as $byLedger) {
+            foreach (array_keys($byLedger) as $id) {
+                $ledgerIds[$id] = $id;
+            }
+        }
+        if ($ledgerIds === []) {
+            return [];
+        }
+        $payments = DB::table('boda_commission_payments')->where('rider_id', $riderId)->whereIn('ledger_id', array_values($ledgerIds))
+            ->orderBy('id')->get(['id', 'ledger_id', 'mpesa_receipt', 'paid_at', 'via']);
+
+        $out = [];
+        foreach ($standing as $day => $byLedger) {
+            foreach ($payments as $p) {
+                $cents = $byLedger[(int) $p->ledger_id] ?? 0;
+                if ($cents > 0) {
+                    $out[$day][] = [
+                        'id' => (int) $p->id,
+                        'mpesa_receipt' => $p->mpesa_receipt,
+                        'amount' => CommissionPolicy::kes($cents),
+                        'via' => $p->via,
+                        'paid_at' => $p->paid_at !== null ? CarbonImmutable::parse((string) $p->paid_at, 'UTC')->toIso8601String() : null,
+                    ];
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $payments
+     * @return array<string, mixed>
+     */
+    public static function dayView(string $date, ?object $row, array $payments = []): array
     {
         $commission = (int) ($row->commission_cents ?? 0);
         $paid = (int) ($row->paid_cents ?? 0);
@@ -299,8 +405,7 @@ final class RiderLedger
             'capped' => (bool) ($row->capped ?? false),
             'vat' => CommissionPolicy::kes(CommissionPolicy::vat($commission)),
             'etims_invoice_number' => null,
-            // Rider M-Pesa remittances arrive with commission payments.
-            'payments' => [],
+            'payments' => $payments,
         ];
     }
 

@@ -96,6 +96,7 @@ use App\Http\Controllers\APIs\Passenger\CarbonCreditsController;
 use App\Http\Controllers\APIs\Passenger\PassengerActivityController;
 use App\Http\Controllers\APIs\Passenger\PassengerPaymentsController;
 use App\Http\Controllers\APIs\Passenger\WalletController;
+use App\Http\Controllers\APIs\Payments\BodaCommissionCallbackController;
 use App\Http\Controllers\APIs\Payments\WalletC2bConfirmationController;
 use App\Http\Controllers\APIs\Payments\WalletTopUpCallbackController;
 use App\Http\Controllers\APIs\Payments\StkStatusController;
@@ -349,6 +350,11 @@ Route::group([/* 'middleware'=>['api'] */], function ($router) {
 // The path carries a 32-byte nonce rather than the row id, for the same reason
 // `stk/push/response/{nonce}` above does.
 Route::post('wallet/top-ups/{nonce}/callback', WalletTopUpCallbackController::class)
+    ->where('nonce', '[a-f0-9]{64}');
+
+// Safaricom's verdict on a boda rider's fee prompt. Same rules as the wallet's:
+// nonce path, nothing in the body trusted, stkQuery before money moves.
+Route::post('boda/commission/payments/{nonce}/callback', BodaCommissionCallbackController::class)
     ->where('nonce', '[a-f0-9]{64}');
 
 // The FLOAT shortcode's own C2B confirmation, and the ONLY path on which a

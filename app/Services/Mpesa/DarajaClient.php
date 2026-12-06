@@ -47,6 +47,9 @@ class DarajaClient
      */
     public ?string $lastTokenFailure = null;
 
+    /** HTTP status of the last stkPush answer; null when none came back. */
+    public ?int $lastPushStatus = null;
+
     public const TOKEN_REFUSED = 'refused';
 
     public const TOKEN_UNREACHABLE = 'unreachable';
@@ -300,6 +303,7 @@ class DarajaClient
         string $callbackUrl,
         string $description = 'Wallet top-up',
     ): ?array {
+        $this->lastPushStatus = null;
         $token = $this->token();
 
         if (! $token) {
@@ -332,6 +336,7 @@ class DarajaClient
             return null;
         }
 
+        $this->lastPushStatus = $res->status();
         $json = $res->json();
 
         if (! $res->successful() || ! is_array($json)) {

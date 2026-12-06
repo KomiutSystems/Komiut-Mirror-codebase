@@ -116,6 +116,9 @@ class Kernel extends ConsoleKernel
         // money and the second unblocks a spinner.
         $schedule->command('wallet:settle-top-ups')->everyTwoMinutes()->withoutOverlapping()->onOneServer();
 
+        // Boda fee prompts: times out the unanswered, settles any Daraja confirms.
+        $schedule->command('boda:settle-commission-payments')->everyMinute()->withoutOverlapping(5)->onOneServer();
+
         // The float check. Read-only and it repairs nothing: a wallet that is
         // wrong needs a human to decide who is owed what. Exits non-zero on a
         // discrepancy and logs at ERROR, which is how anyone finds out -- nobody

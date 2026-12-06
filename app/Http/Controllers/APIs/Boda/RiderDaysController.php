@@ -32,7 +32,7 @@ class RiderDaysController extends Controller
      * Every Nairobi date from `from` to `to` inclusive, newest first, empty days
      * included. Defaults to the last 8 weeks ending today; at most 93 days.
      * `paid` is what settled that day (oldest owed day first); `payments` lists
-     * M-Pesa remittances once commission payments exist.
+     * the M-Pesa fee payments that settled it, each with the part that went to that day.
      *
      * @authenticated
      *
@@ -97,6 +97,6 @@ class RiderDaysController extends Controller
 
         $row = DB::table('boda_rider_days')->where('rider_id', $rider->id)->where('day', $date)->first();
 
-        return response()->json(['day' => RiderLedger::dayView($date, $row)]);
+        return response()->json(['day' => RiderLedger::dayView($date, $row, $this->ledger->paymentsByDay((int) $rider->id, $date, $date)[$date] ?? [])]);
     }
 }

@@ -10,7 +10,9 @@ use App\Http\Controllers\APIs\CoopRestPaymentsController;
 use App\Http\Controllers\APIs\MpesaPaymentsController;
 use App\Http\Controllers\APIs\NCBARestPaymentsController;
 use App\Http\Controllers\APIs\NCBASoapPaymentsController;
+use App\Http\Controllers\APIs\Payments\BodaCommissionCallbackController;
 use App\Http\Controllers\APIs\Payments\WalletC2bConfirmationController;
+use App\Http\Controllers\APIs\Payments\WalletTopUpCallbackController;
 use Illuminate\Http\Request;
 
 /**
@@ -81,6 +83,10 @@ final class MoneyIngestion
         // but it must not be able to 429 either, or the log loses the evidence.
         MpesaPaymentsController::class.'@stkResponse',
         MpesaPaymentsController::class.'@stkResponseLegacy',
+
+        // Our own STK callbacks: wallet top-ups and boda riders paying the fee.
+        WalletTopUpCallbackController::class.'@__invoke',
+        BodaCommissionCallbackController::class.'@__invoke',
     ];
 
     /**
