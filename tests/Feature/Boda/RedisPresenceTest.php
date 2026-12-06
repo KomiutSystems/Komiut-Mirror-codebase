@@ -285,10 +285,15 @@ final class RedisPresenceTest extends QueueTestCase
     {
         $rider = $this->makeRider();
         $this->goOnlineNearPickup($rider, 0.5);
+        $since = BodaRiderPresence::findOrFail($rider->id)->online_since;
+        $this->assertTrue($since->eq(now()));
         $this->travel(10)->seconds();
         $this->presence()->report($rider, $this->pickupLat + 0.6 / 111.195, $this->pickupLng);
+        $this->goOnlineNearPickup($rider, 0.6);
+        $this->assertTrue(BodaRiderPresence::findOrFail($rider->id)->online_since->eq($since), 'Online while online keeps the wait.');
 
         $this->presence()->goOffline($rider);
+        $this->assertNull(BodaRiderPresence::findOrFail($rider->id)->online_since);
         $this->assertFalse($this->onMap($rider));
         $p = BodaRiderPresence::findOrFail($rider->id);
         $this->assertFalse($p->online);
@@ -324,6 +329,9 @@ final class RedisPresenceTest extends QueueTestCase
         $this->assertTrue($this->onMap($live));
         $this->assertSame('0', $this->hash($silent)['online']);
         $this->assertFalse(BodaRiderPresence::findOrFail($silent->id)->online);
+        $this->assertNull(BodaRiderPresence::findOrFail($silent->id)->online_since);
+        $this->assertNull(BodaRiderPresence::findOrFail($lapsed->id)->online_since);
+        $this->assertNotNull(BodaRiderPresence::findOrFail($live->id)->online_since);
         $this->assertFalse(BodaRiderPresence::findOrFail($lapsed->id)->online);
         $this->assertTrue(BodaRiderPresence::findOrFail($live->id)->online);
 

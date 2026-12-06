@@ -9,6 +9,10 @@ declare(strict_types=1);
 return [
 
     'boda' => [
+        'offline' => [
+            'title' => "You're offline",
+            'missed_offers' => "You missed :count ride offers in a row, so we took you offline. Go online again when you're ready.",
+        ],
         'withdrawn' => [
             'title' => 'Ride offer withdrawn',
             'body' => 'This ride offer is no longer available.',

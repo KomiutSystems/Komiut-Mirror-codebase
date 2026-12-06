@@ -497,7 +497,7 @@ final class RedisPresenceIndex implements PresenceIndex
         return DB::table('boda_rider_presence')
             ->whereIn('rider_id', array_keys($held))
             ->where('online', true)
-            ->update(['online' => false, 'updated_at' => $now]);
+            ->update(['online' => false, 'online_since' => null, 'updated_at' => $now]);
     }
 
     /** @param  array<int, BodaRider>  $riders  by id */

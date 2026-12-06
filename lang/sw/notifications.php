@@ -10,6 +10,10 @@ declare(strict_types=1);
 return [
 
     'boda' => [
+        'offline' => [
+            'title' => 'Uko nje ya mtandao',
+            'missed_offers' => 'Umekosa maombi :count ya safari mfululizo, kwa hivyo tumekuondoa mtandaoni. Ingia mtandaoni tena ukiwa tayari.',
+        ],
         'withdrawn' => [
             'title' => 'Ombi la safari limeondolewa',
             'body' => 'Ombi hili la safari halipatikani tena.',

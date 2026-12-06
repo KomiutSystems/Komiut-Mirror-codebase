@@ -28,7 +28,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
- * Boda dispatch: one ride offered to one rider at a time, nearest first.
+ * Boda dispatch: one ride offered to one rider at a time, in DispatchOrder.
  *
  * Rules that keep it correct under races:
  * - every path that touches a ride or its offers takes the ride's
@@ -47,6 +47,7 @@ final class Dispatcher
         private readonly RiderLedger $ledger,
         private readonly NotificationService $notifications,
         private readonly CommissionPolicy $commissions,
+        private readonly DispatchOrder $order,
     ) {}
 
     /**
@@ -179,16 +180,17 @@ final class Dispatcher
             $tariff = $this->tariffs->for((string) $fresh->brand, $fresh->class);
             $offered = DB::table('boda_ride_offers')->where('ride_id', $fresh->id)->pluck('rider_id')->map(fn ($id): int => (int) $id)->all();
 
-            $candidates = $this->presence->nearestAvailable(
+            // Worked out again for every offer, as riders move.
+            $candidates = $this->order->rank($this->presence->nearestAvailable(
                 (string) $fresh->brand,
                 $fresh->class,
                 $fresh->pickup_latitude,
                 $fresh->pickup_longitude,
                 $tariff['search_radius_km'],
-                (int) config('boda.max_candidates', 5),
+                DispatchOrder::poolSize(),
                 $offered,
                 (int) $fresh->passenger_id,
-            );
+            ));
 
             foreach ($candidates as $c) {
                 // Matching can race an accept, suspension or offline request.
@@ -622,16 +624,25 @@ final class Dispatcher
     /**
      * boda:sweep. Ids first, then guarded per-ride calls.
      *
-     * @return array{advanced: int, no_rider: int, offline: int, not_ready: int, withdrawn: int, abandoned: int, stale_trips: int}
+     * @return array{advanced: int, no_rider: int, offline: int, not_ready: int, withdrawn: int, abandoned: int, stale_trips: int, missed_offers: int}
      */
     public function sweep(): array
     {
         BodaRideOffer::expireOverdue();
         $now = now();
-        $out = ['advanced' => 0, 'no_rider' => 0, 'offline' => 0, 'not_ready' => 0, 'withdrawn' => 0, 'abandoned' => 0, 'stale_trips' => 0];
+        $out = ['advanced' => 0, 'no_rider' => 0, 'offline' => 0, 'not_ready' => 0, 'withdrawn' => 0, 'abandoned' => 0, 'stale_trips' => 0, 'missed_offers' => 0];
 
         // Repair deactivation crash gaps before choosing replacement riders.
         $out = array_merge($out, $this->presence->sweep($now));
+
+        // Dispatch already skips them; this takes them off the map and tells them why.
+        foreach ($this->order->streakedOnline() as $riderId) {
+            try {
+                $out['missed_offers'] += (int) $this->offlineForMissedOffers($riderId);
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
         $out['withdrawn'] = count(app(OfferTransitions::class)->reconcileUnavailable());
 
         // Deletion commits before closeOut; recover only the waiting-ride gap.
@@ -714,6 +725,59 @@ final class Dispatcher
         }
 
         return $out;
+    }
+
+    /** Re-checked under the rider's row lock, which accept and candidate selection also take. */
+    private function offlineForMissedOffers(int $riderId): bool
+    {
+        $rider = DB::transaction(function () use ($riderId): ?BodaRider {
+            $rider = BodaRider::whereKey($riderId)->lockForUpdate()->first();
+            if ($rider === null || ! $this->order->streaked($riderId)
+                || BodaRide::where('rider_id', $riderId)->whereIn('status', RideStatus::RIDER_OPEN)->exists()
+                || BodaRideOffer::where('rider_id', $riderId)->where('status', OfferStatus::Pending->value)->exists()) {
+                return null;
+            }
+            $this->presence->goOffline($rider);
+
+            return $rider;
+        });
+        if ($rider === null) {
+            return false;
+        }
+
+        $this->withdrawForRider($rider, 'rider_offline');
+        $this->notifyOffline($rider, 'missed_offers');
+
+        return true;
+    }
+
+    /** rider_offline: the rider was taken offline, and why. No ride to point at. */
+    private function notifyOffline(BodaRider $rider, string $reason): void
+    {
+        $missed = (int) config('boda.dispatch.missed_offers', 3);
+        try {
+            $user = User::find($rider->user_id);
+            if ($user === null) {
+                return;
+            }
+            $this->notifications->dispatch(
+                $user, NotificationType::Ride, 'You are offline',
+                "You missed {$missed} ride offers in a row, so we took you offline. Go online again when you are ready.",
+                null, null, ['database', 'fcm'],
+                titleKey: 'notifications.boda.offline.title',
+                messageKey: 'notifications.boda.offline.'.$reason,
+                params: ['count' => $missed],
+                push: new PushPayload(
+                    type: 'rider_offline',
+                    data: ['reason' => $reason],
+                    audience: 'rider',
+                    collapseKey: 'rider_offline',
+                    dedupeKey: 'rider_offline:'.$rider->id.':'.now()->getTimestamp(),
+                ),
+            );
+        } catch (\Throwable $e) {
+            report($e);
+        }
     }
 
     /** @param  array<int, RideStatus>  $from */

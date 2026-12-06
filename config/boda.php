@@ -49,6 +49,18 @@ return [
     // Riders considered per offer round.
     'max_candidates' => max(1, (int) env('BODA_MAX_CANDIDATES', 5)),
 
+    // Who is offered a ride first. Riders within tie_minutes of the nearest count as
+    // equally close; among them, riders with fewer than new_rider_rides completed rides
+    // go first, then the longest waiting. missed_offers expiries in a row take a rider
+    // offline. 0 turns each off; all 0 is plain nearest first.
+    'dispatch' => [
+        'tie_minutes' => max(0.0, (float) env('BODA_DISPATCH_TIE_MINUTES', 2)),
+        'new_rider_rides' => max(0, (int) env('BODA_DISPATCH_NEW_RIDER_RIDES', 10)),
+        'missed_offers' => max(0, (int) env('BODA_DISPATCH_MISSED_OFFERS', 3)),
+        // Nearest riders ranked per offer, so a band at a busy stage is seen whole.
+        'pool' => max(1, (int) env('BODA_DISPATCH_POOL', 30)),
+    ],
+
     'currency' => 'KES',
 
     // Off: rides are charged percent x fare, uncapped, as before. On: rides

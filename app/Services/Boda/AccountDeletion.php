@@ -68,6 +68,7 @@ final class AccountDeletion
 
         DB::table('boda_rider_presence')->where('rider_id', $riderId)->update([
             'online' => false,
+            'online_since' => null,
             'latitude' => null,
             'longitude' => null,
             'updated_at' => now(),
