@@ -141,7 +141,10 @@ final class DispatchOrder
         return $out;
     }
 
-    /** Expired among the rider's last N answered offers since coming online (N is the one binding). */
+    /**
+     * Expired among the rider's last N answered offers since coming online (N is the one binding).
+     * boda_ride_offers_rider_answered bounds the scan at online_since, however long the history.
+     */
     private static function missedSql(): string
     {
         $expired = OfferStatus::Expired->value;
@@ -149,6 +152,6 @@ final class DispatchOrder
 
         return "SELECT COALESCE(SUM(CASE WHEN s.status = '{$expired}' THEN 1 ELSE 0 END), 0) FROM ("
             ."SELECT o.status FROM boda_ride_offers o WHERE o.rider_id = p.rider_id AND o.status IN ({$answered}) "
-            .'AND o.offered_at >= p.online_since ORDER BY o.id DESC LIMIT ?) s';
+            .'AND o.offered_at >= p.online_since ORDER BY o.offered_at DESC, o.id DESC LIMIT ?) s';
     }
 }
