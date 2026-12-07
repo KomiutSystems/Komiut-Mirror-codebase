@@ -192,6 +192,25 @@ final class RoutingState
         });
     }
 
+    /** @param array<string, mixed> $value */
+    public function cacheRouteIfAbsent(string $key, array $value, int $seconds): bool
+    {
+        return (bool) $this->safely(function () use ($key, $value, $seconds): bool {
+            $json = json_encode($value, JSON_THROW_ON_ERROR);
+            if ($this->inMemory()) {
+                if (isset($this->memory[$key])) {
+                    return false;
+                }
+                $this->put($key, $json, max(1, $seconds));
+
+                return true;
+            }
+            $set = $this->redis->command('boda_fast', 'SET', $key, $json, 'EX', max(1, $seconds), 'NX');
+
+            return $set !== null && $set !== false;
+        }, false);
+    }
+
     /** Restarts a cached route's TTL. */
     public function touchRoute(string $key, int $seconds): void
     {

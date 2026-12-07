@@ -36,6 +36,14 @@ final class ResilientRouterTest extends TestCase
         return new Point(-1.2864, 36.825);
     }
 
+    private int $trip = 0;
+
+    /** A new trip per call: a fallback is now held for its trip, and these tests count OSRM calls. */
+    private function nextOrigin(): Point
+    {
+        return new Point(-1.2864 - 0.001 * ++$this->trip, 36.825);
+    }
+
     private function destinationPoint(): Point
     {
         return new Point(-1.2676, 36.8108);
@@ -92,12 +100,14 @@ final class ResilientRouterTest extends TestCase
     }
 
     #[Test]
-    public function estimates_are_not_cached_and_road_cache_expires(): void
+    public function an_outage_is_held_for_its_trip_then_the_road_is_cached_until_it_expires(): void
     {
         $this->fakeOsrm(['*/v1/driving/*' => Http::sequence()->push([], 503)->push($this->osrmRouteBody())->push($this->osrmRouteBody())]);
         $router = app(Router::class);
         $this->assertSame('estimate', $router->route($this->originPoint(), $this->destinationPoint())->source);
-        $this->assertNull(app(RoutingState::class)->cachedRoute('routing:route:-1.2864,36.8250:-1.2676,36.8108'));
+        $this->assertSame('estimate', app(RoutingState::class)->cachedRoute('routing:route:-1.2864,36.8250:-1.2676,36.8108')['source']);
+        $this->assertSame('estimate', $router->route($this->originPoint(), $this->destinationPoint())->source);
+        $this->travel(121)->seconds();
         $this->assertSame('road', $router->route($this->originPoint(), $this->destinationPoint())->source);
         $this->travel(601)->seconds();
         $this->assertSame('road', $router->route($this->originPoint(), $this->destinationPoint())->source);
@@ -111,7 +121,7 @@ final class ResilientRouterTest extends TestCase
         $this->fakeOsrm(['*/v1/driving/*' => Http::sequence()->push([], 503)->push([], 503)->push([], 503)->push($table)->push($table)]);
         $router = app(Router::class);
         for ($i = 0; $i < 4; $i++) {
-            $this->assertSame('estimate', $router->route($this->originPoint(), $this->destinationPoint())->source);
+            $this->assertSame('estimate', $router->route($this->nextOrigin(), $this->destinationPoint())->source);
         }
         Http::assertSentCount(3);
         $this->travel(31)->seconds();
@@ -126,7 +136,7 @@ final class ResilientRouterTest extends TestCase
     {
         $this->fakeOsrmNoSegment();
         for ($i = 0; $i < 4; $i++) {
-            $this->assertSame('estimate', app(Router::class)->route($this->originPoint(), $this->destinationPoint())->source);
+            $this->assertSame('estimate', app(Router::class)->route($this->nextOrigin(), $this->destinationPoint())->source);
         }
         Http::assertSentCount(4);
         $this->assertStats(['route:no_route' => 4]);
@@ -151,7 +161,7 @@ final class ResilientRouterTest extends TestCase
     {
         $this->fakeOsrm(['*/v1/driving/*' => Http::response($body, $status)]);
         for ($i = 0; $i < 4; $i++) {
-            $this->assertSame('estimate', app(Router::class)->route($this->originPoint(), $this->destinationPoint())->source);
+            $this->assertSame('estimate', app(Router::class)->route($this->nextOrigin(), $this->destinationPoint())->source);
         }
         Http::assertSentCount(3);
         $this->assertStats(['route:error' => 3, 'route:estimate' => 1]);
@@ -164,7 +174,7 @@ final class ResilientRouterTest extends TestCase
             ->push(['code' => 'NoSegment'], 400)->push(['code' => 'NoSegment'], 400)]);
         $router = app(Router::class);
         for ($i = 0; $i < 3; $i++) {
-            $router->route($this->originPoint(), $this->destinationPoint());
+            $router->route($this->nextOrigin(), $this->destinationPoint());
         }
         $this->travel(31)->seconds();
         for ($i = 0; $i < 2; $i++) {
@@ -180,7 +190,7 @@ final class ResilientRouterTest extends TestCase
         $this->fakeOsrm(['*/v1/driving/*' => Http::sequence()->push([], 503)->push([], 503)->push([], 503)->push(['code' => 'InvalidQuery'], 400)]);
         $router = app(Router::class);
         for ($i = 0; $i < 3; $i++) {
-            $router->route($this->originPoint(), $this->destinationPoint());
+            $router->route($this->nextOrigin(), $this->destinationPoint());
         }
         $this->travel(31)->seconds();
         for ($i = 0; $i < 2; $i++) {
@@ -227,10 +237,10 @@ final class ResilientRouterTest extends TestCase
     {
         $this->fakeOsrm5xx();
         $router = app(Router::class);
-        $router->route($this->originPoint(), $this->destinationPoint());
-        $router->route($this->originPoint(), $this->destinationPoint());
+        $router->route($this->nextOrigin(), $this->destinationPoint());
+        $router->route($this->nextOrigin(), $this->destinationPoint());
         $this->travel(31)->seconds();
-        $router->route($this->originPoint(), $this->destinationPoint());
+        $router->route($this->nextOrigin(), $this->destinationPoint());
         $this->assertTrue(app(RoutingState::class)->acquire());
         Http::assertSentCount(3);
     }
@@ -266,7 +276,7 @@ final class ResilientRouterTest extends TestCase
     {
         $this->fakeOsrmRoute(snapM: 250);
         for ($i = 0; $i < 4; $i++) {
-            $this->assertSame('estimate', app(Router::class)->route($this->originPoint(), $this->destinationPoint())->source);
+            $this->assertSame('estimate', app(Router::class)->route($this->nextOrigin(), $this->destinationPoint())->source);
         }
         Http::assertSentCount(4);
         $this->assertStats(['route:snap_rejected' => 4]);
@@ -328,13 +338,28 @@ final class ResilientRouterTest extends TestCase
         $this->fakeOsrm5xx();
         $router = app(Router::class);
         for ($i = 0; $i < 3; $i++) {
-            $this->assertSame('estimate', $router->route($this->originPoint(), $this->destinationPoint())->source);
+            $this->assertSame('estimate', $router->route($this->nextOrigin(), $this->destinationPoint())->source);
         }
         $cells = $router->toOne([7 => $this->originPoint(), 8 => $this->originPoint(), 9 => new Point(0, 0)], $this->destinationPoint());
         $this->assertSame([7, 8], array_keys($cells));
         $this->assertSame('estimate', $cells[7]->source);
         Http::assertSentCount(3);
         $this->assertStats(['route:error' => 3, 'table:estimate' => 2, 'table:out_of_bbox' => 1]);
+    }
+
+    #[Test]
+    public function a_failed_call_never_displaces_the_road_a_concurrent_call_cached(): void
+    {
+        $key = 'routing:route:-1.2864,36.8250:-1.2676,36.8108';
+        $road = ['distanceKm' => 4.6, 'engineSeconds' => 600, 'source' => 'road', 'haversineKm' => 3.0, 'snapM' => 5, 'polyline' => null, 'at' => now()->timestamp];
+        $this->fakeOsrm(function () use ($key, $road) {
+            app(RoutingState::class)->cacheRoute($key, $road);
+
+            return Http::response([], 503);
+        });
+
+        $this->assertSame('estimate', app(Router::class)->route($this->originPoint(), $this->destinationPoint(), true)->source);
+        $this->assertSame('road', app(RoutingState::class)->cachedRoute($key)['source']);
     }
 
     #[Test]
@@ -346,11 +371,11 @@ final class ResilientRouterTest extends TestCase
             throw new ConnectionException('Timeout http://osrm.test/route/v1/driving/36.825,-1.2864;36.8108,-1.2676');
         });
         $router = app(Router::class);
-        $router->route($this->originPoint(), $this->destinationPoint());
-        $router->route($this->originPoint(), $this->destinationPoint());
+        $router->route($this->nextOrigin(), $this->destinationPoint());
+        $router->route($this->nextOrigin(), $this->destinationPoint());
         Log::shouldHaveReceived('warning')->once()->with('routing.degraded', ['error' => RoutingUnavailable::class, 'code' => 'ConnectionError']);
         $this->travel(61)->seconds();
-        $router->route($this->originPoint(), $this->destinationPoint());
+        $router->route($this->nextOrigin(), $this->destinationPoint());
         Log::shouldHaveReceived('warning')->twice()->with('routing.degraded', ['error' => RoutingUnavailable::class, 'code' => 'ConnectionError']);
     }
 
