@@ -680,9 +680,10 @@ final class PaybillPull
         }
         $on = fn ($q) => $q->whereRaw("ltrim(coalesce(short_code, ''), '0') = ?", [self::norm($code)])->whereBetween('paid_at', [$lo, $hi]);
 
+        // A support booking Safaricom never confirmed is support's claim, not its record (maybe typed wrong): never makes a code blind.
         return array_values(array_unique(array_map(fn ($id): string => strtoupper(trim((string) $id)), [
-            ...$on(DB::table('boda_paybill_confirmations'))->pluck('trans_id')->all(),
-            ...$on(DB::table('boda_commission_payments'))->whereNotNull('mpesa_receipt')->pluck('mpesa_receipt')->all(),
+            ...$on(DB::table('boda_paybill_confirmations'))->whereNotIn('trans_id', CommissionPayments::bookingOnlyIds())->pluck('trans_id')->all(),
+            ...$on(DB::table('boda_commission_payments'))->whereNotNull('mpesa_receipt')->whereNotIn('mpesa_receipt', CommissionPayments::bookingOnlyIds())->pluck('mpesa_receipt')->all(),
         ])));
     }
 

@@ -11,7 +11,8 @@ use Illuminate\Support\Carbon;
 
 /**
  * Support: a fee payment on the statement we do not hold. Never gated on Pull:
- * refused only when Safaricom's own copy is kept (row or body) or it is credited.
+ * refused when Safaricom's own copy is kept (row or body) or it is credited, or,
+ * credited as new, when the rider has a payment of that amount within the hour.
  * Kept as reason "manual" with what support read, then matched like
  * boda:match-paybill: credited at most once per TransID, a KP payment on its prompt.
  */
@@ -59,6 +60,8 @@ class BookBodaPaybill extends Command
                 'already_kept' => 'already_kept: Safaricom\'s copy is held, use boda:match-paybill.',
                 'prompt_receipt_unknown' => CommissionPayments::blockedMessage($payments->blocking()),
                 'in_log' => 'in_log: its body is kept, use boda:ingest-paybill --from-log.',
+                'possible_duplicate' => 'possible_duplicate: payment(s) '.implode(', ', $payments->duplicates()).' of that rider, same amount, within an hour, '
+                    .'may be this transaction typed wrong. Check the statement: both there, retry with --as-new.',
                 default => $result,
             });
 

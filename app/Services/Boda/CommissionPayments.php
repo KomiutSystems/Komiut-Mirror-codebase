@@ -84,6 +84,9 @@ final class CommissionPayments
     /** @var list<int> */
     private array $blocking = [];
 
+    /** @var list<string> */
+    private array $duplicates = [];
+
     public function __construct(private readonly RiderLedger $ledger) {}
 
     public function shortCode(string $brand): ?string
@@ -749,11 +752,11 @@ final class CommissionPayments
 
     /**
      * Support: record a payment found on the statement (statement checked), then
-     * match it as match-paybill does. Never gated on Pull's health: only refused
-     * when Safaricom's own copy is held (kept row, kept body) or it is credited.
+     * match it as match-paybill does. Never gated on Pull's health: refused when
+     * Safaricom's own copy is held (kept row, kept body) or it is credited, and,
+     * credited as new, while the rider has a payment of that amount near that time
+     * it may be typed wrong from (possible_duplicate; --as-new once both are seen).
      * The unique TransID keeps it to one credit; a KP payment lands on its prompt.
-     *
-     * @return BodaCommissionPayment|string
      */
     public function bookPaybill(string $brand, string $transId, float $amount, string $shortCode, string $account, Carbon $paidAt, ?BodaRider $rider, bool $asNew = false): BodaCommissionPayment|string
     {
@@ -788,9 +791,15 @@ final class CommissionPayments
             return 'no_rider';
         }
         // Refused before anything is kept, so a mistyped booking leaves no row behind.
-        if ($this->kpRefused((object) ['brand' => $brand, 'trans_id' => $transId, 'account' => trim($account), 'amount_cents' => CommissionPolicy::cents($amount),
-            'short_code' => trim($shortCode), 'paid_at' => $paidAt->copy()->utc()->toDateTimeString()], $brand, $rider, $asNew, typed: true)) {
+        $typed = (object) ['brand' => $brand, 'trans_id' => $transId, 'account' => trim($account), 'amount_cents' => CommissionPolicy::cents($amount),
+            'short_code' => trim($shortCode), 'paid_at' => $paidAt->copy()->utc()->toDateTimeString(), 'payload' => json_encode(['Source' => 'support'])];
+        if ($this->kpRefused($typed, $brand, $rider, $asNew)) {
             return 'prompt_receipt_unknown';
+        }
+        $own = $this->ownPrompt($typed, $brand);
+        if (! $asNew && ($own === null || $own->failure === self::DUPLICATE)
+            && ($this->duplicates = $this->possibleDuplicates($rider, (int) $typed->amount_cents, $paidAt)) !== []) {
+            return 'possible_duplicate'; // credited as new, it may be one of these typed wrong: --as-new once the statement shows both
         }
         $row = $this->keep($brand, [
             'TransactionType' => 'Pay Bill', 'TransID' => $transId, 'TransTime' => $paidAt->copy()->setTimezone('Africa/Nairobi')->format('YmdHis'),
@@ -811,8 +820,8 @@ final class CommissionPayments
      */
     private function route(object $row, ?BodaRider $forRider, bool $asNew = false): string
     {
-        if ($row->payment_id === null && $forRider === null && $row->reason === self::DISMISSED) {
-            // Support decided it: a later copy never undoes that; match-paybill still can.
+        if ($row->payment_id === null && $forRider === null && in_array($row->reason, [self::DISMISSED, self::BOOKED_TWIN], true)) {
+            // Support decided it, or holds it as a booking's twin: a later copy never undoes that; match-paybill still can.
             return 'unmatched';
         }
         if ($row->payment_id === null) {
@@ -971,9 +980,10 @@ final class CommissionPayments
      * whose window holds the time, if inside (a sibling retried minutes apart).
      * The prompts in the way are left in blocking().
      */
-    private function kpRefused(object $row, string $brand, BodaRider $rider, bool $asNew, bool $typed = false): bool
+    private function kpRefused(object $row, string $brand, BodaRider $rider, bool $asNew): bool
     {
         $this->blocking = [];
+        $typed = self::isBooking($row);
         $own = $this->ownPrompt($row, $brand);
         if ($own !== null && $own->failure === self::DUPLICATE) {
             $asNew = $asNew || (int) $own->rider_id === (int) $rider->id;
@@ -1016,9 +1026,10 @@ final class CommissionPayments
     }
 
     /**
-     * For a KP<id> row: prompts on its shortcode, of the rider credited or the one
-     * the id names, whose own transaction is unknown: settled without a receipt,
-     * or open with no final answer. Empty for any other account.
+     * For a KP<id> row: prompts of the rider credited or the one the id names whose
+     * own transaction is unknown: settled without a receipt, or open with no final
+     * answer. On Safaricom's copy only those on its shortcode; on support's typed
+     * one any (its shortcode is no more trusted than its amount). Empty for any other account.
      *
      * @return list<int>
      */
@@ -1032,7 +1043,8 @@ final class CommissionPayments
             (int) BodaCommissionPayment::whereKey($id)->where('brand', $brand)->value('rider_id')])));
 
         return BodaCommissionPayment::where('brand', $brand)->where('via', BodaCommissionPayment::STK)->whereIn('rider_id', $riders)
-            ->whereRaw("ltrim(coalesce(short_code, ''), '0') = ?", [ltrim(trim((string) $row->short_code), '0')])->whereNull('mpesa_receipt')
+            ->when(! self::isBooking($row), fn (Builder $q) => $q->whereRaw("ltrim(coalesce(short_code, ''), '0') = ?", [ltrim(trim((string) $row->short_code), '0')]))
+            ->whereNull('mpesa_receipt')
             ->where(fn (Builder $q) => $q->whereNotNull('ledger_id')
                 ->orWhere(fn (Builder $q) => $q->whereIn('status', [BodaCommissionPayment::PENDING, BodaCommissionPayment::TIMED_OUT])->whereNull('answered_at')))
             ->orderBy('id')->pluck('id')->map(fn ($v): int => (int) $v)->all();
@@ -1045,8 +1057,45 @@ final class CommissionPayments
      */
     public static function blockedMessage(array $ids): string
     {
-        return 'prompt_receipt_unknown: prompt(s) '.($ids === [] ? '?' : implode(', ', $ids)).' on that shortcode have no known transaction, so this may be one of theirs. '
+        $codes = BodaCommissionPayment::whereKey($ids)->pluck('short_code', 'id');
+        $named = implode(', ', array_map(fn (int $id): string => "{$id} on ".($codes[$id] ?? '?'), $ids));
+
+        return 'prompt_receipt_unknown: prompt(s) '.($ids === [] ? '?' : $named).' have no known transaction, so this may be one of theirs. '
             .'Find the KP<id> payment of each on the statement and book it (it lands on its prompt), or close one not there with boda:settle-payment <id> --unpaid --statement-checked; then retry.';
+    }
+
+    /**
+     * Payments of the rider of that amount whose time (or, without one, the prompt's)
+     * is within TWIN_MINUTES of $paidAt and whose transaction a support booking of it
+     * would credit again: credited on a receipt more than a booking vouches for (a
+     * booking-only one is bookedTwin's), or a prompt whose own transaction is unknown
+     * (settled without a receipt, or open with no final answer). Any shortcode: the
+     * typed one is no more trusted than the TransID. As "id (receipt)", for support.
+     *
+     * @return list<string>
+     */
+    private function possibleDuplicates(BodaRider $rider, int $cents, Carbon $paidAt): array
+    {
+        $window = [$paidAt->copy()->utc()->subMinutes(self::TWIN_MINUTES), $paidAt->copy()->utc()->addMinutes(self::TWIN_MINUTES)];
+
+        return BodaCommissionPayment::where('brand', (string) $rider->brand)->where('rider_id', $rider->id)->where('amount_cents', $cents)
+            ->whereRaw('coalesce(paid_at, created_at) between ? and ?', $window)
+            ->where(fn (Builder $q) => $q->where(fn (Builder $q) => $q->whereNotNull('ledger_id')->whereNotNull('mpesa_receipt')->whereNotIn('mpesa_receipt', self::bookingOnlyIds()))
+                ->orWhere(fn (Builder $q) => $q->where('via', BodaCommissionPayment::STK)->whereNull('mpesa_receipt')->where(fn (Builder $q) => $q->whereNotNull('ledger_id')
+                    ->orWhere(fn (Builder $q) => $q->whereIn('status', [BodaCommissionPayment::PENDING, BodaCommissionPayment::TIMED_OUT])->whereNull('answered_at')))))
+            ->orderBy('id')->get()->map(fn (BodaCommissionPayment $p): string => $p->id.' ('.($p->mpesa_receipt ?? 'no receipt').')')->all();
+    }
+
+    /** The payments that stopped the last booking as possible_duplicate. @return list<string> */
+    public function duplicates(): array
+    {
+        return $this->duplicates;
+    }
+
+    /** TransIDs only a support booking vouches for: no Safaricom copy of them seen since. */
+    public static function bookingOnlyIds(): \Illuminate\Database\Query\Builder
+    {
+        return DB::table('boda_paybill_confirmations')->select('trans_id')->whereNull('safaricom_at')->whereRaw("payload->>'Source' = 'support'");
     }
 
     /**
@@ -1074,7 +1123,7 @@ final class CommissionPayments
 
         return BodaCommissionPayment::where('brand', (string) $rider->brand)->where('rider_id', $rider->id)->where('amount_cents', (int) $row->amount_cents)
             ->whereNotNull('ledger_id')->whereRaw("ltrim(coalesce(short_code, ''), '0') = ?", [ltrim(trim((string) $row->short_code), '0')])
-            ->whereIn('mpesa_receipt', DB::table('boda_paybill_confirmations')->select('trans_id')->whereNull('safaricom_at')->whereRaw("payload->>'Source' = 'support'"))
+            ->whereIn('mpesa_receipt', self::bookingOnlyIds())
             ->when($paidAt !== null,
                 fn (Builder $q) => $q->whereBetween('paid_at', [$paidAt->copy()->subMinutes(self::TWIN_MINUTES), $paidAt->copy()->addMinutes(self::TWIN_MINUTES)]),
                 fn (Builder $q) => $q->where('paid_at', '>=', now()->subHours(48)))

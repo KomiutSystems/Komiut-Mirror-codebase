@@ -36,6 +36,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Testing\PendingCommand;
 use Illuminate\Testing\TestResponse;
 use Laravel\Sanctum\Sanctum;
 use PHPUnit\Framework\Attributes\Test;
@@ -2147,6 +2148,7 @@ final class CommissionPaymentsTest extends QueueTestCase
         $this->assertTrue($this->alerted('TLRACED'));
         $this->assertSame('TLADOPTED', $p->refresh()->mpesa_receipt);
     }
+
     #[Test]
     public function pull_settles_a_prompt_holding_its_transaction_only_as_an_unverified_callback_receipt(): void
     {
@@ -2792,16 +2794,17 @@ final class CommissionPaymentsTest extends QueueTestCase
         $this->artisan('boda:book-paybill', ['brand' => 'testing', 'trans_id' => 'TLLOSTBLIND', 'amount' => '50', 'short_code' => '4123456',
             'account' => 'BR'.$rider->id, 'paid_at' => '2026-12-06 09:00:00', '--statement-checked' => true])->assertSuccessful();
 
-        // Rows again, but without TLLOSTBLIND we hold (booked at 09:00): still blind, the mark holds.
-        $rows = [$this->pulled('TLSTKHELD', Carbon::parse('2026-12-06 10:15', 'Africa/Nairobi'), 'KP'.$p->id, '60')];
+        // Rows again, but without TLSTKHELD we hold: still blind, the mark holds.
+        $rows = [$this->pulled('TLOTHERROW', Carbon::parse('2026-12-06 10:30', 'Africa/Nairobi'), '0712345678', '20')];
         $answer = '1001';
         $this->at('2026-12-06 13:00');
         $this->artisan('boda:pull-paybill')->assertFailed();
         $this->assertSame('2026-12-06 07:50', $this->pulledTo());
         $this->assertNotNull(DB::table('boda_pull_shortcodes')->where('short_code', '4123456')->value('blind_at'));
 
-        // Pull returns everything we hold: the held window is read from the mark.
-        $rows[] = $this->pulled('TLLOSTBLIND', Carbon::parse('2026-12-06 09:00', 'Africa/Nairobi'), 'BR'.$rider->id, '50');
+        // Pull returns all Safaricom holds of ours; TLLOSTBLIND only support vouches for (maybe typed wrong), never
+        // a reason to stay blind. The held window is read from the mark.
+        $rows[] = $this->pulled('TLSTKHELD', Carbon::parse('2026-12-06 10:15', 'Africa/Nairobi'), 'KP'.$p->id, '60');
         $this->artisan('boda:pull-paybill')->assertSuccessful();
         Http::assertSent(fn (Request $r): bool => str_contains($r->url(), 'pulltransactions/v1/query') && $r['StartDate'] === '2026-12-06 07:50:00' && $r['EndDate'] === '2026-12-06 12:50:00');
         $this->assertSame('2026-12-06 12:50', $this->pulledTo());
@@ -3392,9 +3395,13 @@ final class CommissionPaymentsTest extends QueueTestCase
         $this->travel(3)->minutes();
         $this->artisan('boda:settle-commission-payments')->assertSuccessful();
         $this->assertSame(['completed', null], [$p->refresh()->status, $p->mpesa_receipt]);
-        // Support books the prompt's own transaction under a BR account typed wrong: a second credit.
-        $this->artisan('boda:book-paybill', ['brand' => 'testing', 'trans_id' => 'TLDOUBLE', 'amount' => '60', 'short_code' => '4123456',
-            'account' => 'BR'.$rider->id, 'paid_at' => now()->setTimezone('Africa/Nairobi')->format('Y-m-d H:i:s'), '--statement-checked' => true])->assertSuccessful();
+        // Support books the prompt's own transaction under a BR account typed wrong: refused beside the receipt-less prompt,
+        // and pushed through with --as-new it is a second credit.
+        $book = fn (array $extra = []) => $this->artisan('boda:book-paybill', $extra + ['brand' => 'testing', 'trans_id' => 'TLDOUBLE', 'amount' => '60', 'short_code' => '4123456',
+            'account' => 'BR'.$rider->id, 'paid_at' => now()->setTimezone('Africa/Nairobi')->format('Y-m-d H:i:s'), '--statement-checked' => true]);
+        $book()->expectsOutputToContain("possible_duplicate: payment(s) {$p->id} (no receipt)")->assertFailed();
+        $this->assertSame([0, 1], [DB::table('boda_paybill_confirmations')->count(), BodaRiderLedgerEntry::where('kind', 'commission_payment')->count()]);
+        $book(['--as-new' => true])->assertSuccessful();
         $this->assertSame(2, BodaRiderLedgerEntry::where('kind', 'commission_payment')->count());
 
         $this->daraja($p, '0', 'TLDOUBLE');
@@ -3505,7 +3512,7 @@ final class CommissionPaymentsTest extends QueueTestCase
     }
 
     /** boda:book-paybill for a KP<id> account at a Nairobi time. */
-    private function bookKp(string $transId, BodaCommissionPayment $named, \DateTimeInterface $paidAt): \Illuminate\Testing\PendingCommand
+    private function bookKp(string $transId, BodaCommissionPayment $named, \DateTimeInterface $paidAt): PendingCommand
     {
         return $this->artisan('boda:book-paybill', ['brand' => 'testing', 'trans_id' => $transId, 'amount' => number_format($named->amount_cents / 100, 2, '.', ''),
             'short_code' => '4123456', 'account' => 'KP'.$named->id, 'paid_at' => Carbon::instance($paidAt)->setTimezone('Africa/Nairobi')->format('Y-m-d H:i:s'),
@@ -3701,5 +3708,124 @@ final class CommissionPaymentsTest extends QueueTestCase
         $this->assertSame('2026-12-06 06:50:00', (string) $state()->pulled_to);
         CommissionPayments::recordPullRegistration('testing', '4123456');
         $this->assertSame(['2026-12-06 06:50:00', '2026-12-06 11:00:00'], [(string) $state()->gap_from, (string) $state()->gap_to]);
+    }
+
+    /** boda:book-paybill typed as support reads it off the statement. */
+    private function book(string $transId, string $amount, string $shortCode, string $account, \DateTimeInterface $paidAt, array $extra = []): PendingCommand
+    {
+        return $this->artisan('boda:book-paybill', $extra + ['brand' => 'testing', 'trans_id' => $transId, 'amount' => $amount, 'short_code' => $shortCode,
+            'account' => $account, 'paid_at' => Carbon::instance($paidAt)->setTimezone('Africa/Nairobi')->format('Y-m-d H:i:s'), '--statement-checked' => true]);
+    }
+
+    #[Test]
+    public function a_booking_beside_a_credited_payment_of_that_amount_and_hour_is_refused_until_as_new(): void
+    {
+        $this->paybillOn();
+        $rider = $this->makeRider();
+        $this->owe($rider, 900);
+        $at = now()->subHours(2);
+        $old = now()->subHours(47)->subMinutes(30);
+        // Both credited from Safaricom's live copy; the older lies past Pull's trusted edge (a pull_gap window).
+        $this->c2b(['BillRefNumber' => 'BR'.$rider->id, 'TransID' => 'TLK3AB9XQ2', 'TransAmount' => '200.00', 'TransTime' => $this->transTime($at)]);
+        $this->c2b(['BillRefNumber' => 'BR'.$rider->id, 'TransID' => 'TLOLD0001', 'TransAmount' => '200.00', 'TransTime' => $this->transTime($old)]);
+        $this->assertSame(2, $this->credits());
+        $real = (int) BodaCommissionPayment::where('mpesa_receipt', 'TLK3AB9XQ2')->value('id');
+
+        // Support reconciling the statement types a TransID one character wrong: refused, naming the payment, nothing kept,
+        // also when the shortcode is typed otherwise (it is no more trusted than the TransID).
+        $this->book('TLK3AB9XQZ', '200', '600000', 'BR'.$rider->id, $at->copy()->addMinutes(20))
+            ->expectsOutputToContain("possible_duplicate: payment(s) {$real} (TLK3AB9XQ2)")->assertFailed();
+        $this->book('TLK3AB9XQZ', '200', '4123456', 'BR'.$rider->id, $at)->expectsOutputToContain('possible_duplicate')->assertFailed();
+        $this->book('TLOLD000I', '200', '600000', 'BR'.$rider->id, $old)->expectsOutputToContain('(TLOLD0001)')->assertFailed();
+        $this->assertSame([0, 2], [DB::table('boda_paybill_confirmations')->whereIn('trans_id', ['TLK3AB9XQZ', 'TLOLD000I'])->count(), $this->credits()]);
+        $this->artisan('boda:pull-paybill', ['--hours' => 48])->run();
+        $this->assertSame(2, $this->credits());
+
+        // Another amount, or more than an hour away, is a payment of its own; both on the statement, --as-new books it.
+        $this->book('TLOTHERAMT', '150', '600000', 'BR'.$rider->id, $at)->assertSuccessful();
+        $this->book('TLLATERHR', '200', '600000', 'BR'.$rider->id, $at->copy()->addMinutes(61))->assertSuccessful();
+        $this->book('TLK3AB9XQZ', '200', '600000', 'BR'.$rider->id, $at, ['--as-new' => true])->assertSuccessful();
+        $this->assertSame(5, $this->credits());
+    }
+
+    #[Test]
+    public function a_booking_safaricom_never_confirmed_never_makes_pull_blind(): void
+    {
+        $this->paybillOn();
+        DB::table('boda_pull_shortcodes')->update(['registered_at' => now()->subDays(3), 'pulled_to' => now()->subHours(3)]);
+        $rider = $this->makeRider();
+        $this->owe($rider, 300);
+        // Booked from the statement, TransID typed wrong: Pull never returns it, which says nothing about Pull.
+        $this->book('TLTYPEDQZ', '200', '600000', 'BR'.$rider->id, now()->subHours(2))->assertSuccessful();
+        $byCode = ['600000' => [$this->pulled('TLTYPEDQ2', now()->subHours(2), 'BR'.$rider->id, '200')], '4123456' => []];
+        $this->pullOn($byCode);
+        $this->artisan('boda:pull-paybill')->assertSuccessful();
+        $this->assertSame([0, false], [DB::table('boda_pull_shortcodes')->whereNotNull('blind_at')->count(),
+            PlatformAlert::where('event', 'boda.paybill.pull_blind')->exists()]);
+        $this->assertSame(1, $this->credits());
+    }
+
+    #[Test]
+    public function a_kp_booking_typed_on_another_listed_code_is_refused_while_the_named_prompt_is_unknown(): void
+    {
+        $this->paybillOn();
+        $rider = $this->makeRider();
+        $this->owe($rider, 600);
+        $this->travel(1)->days();
+        // P paid (TLSTK0001), callback lost, stkQuery unreachable: open, its own transaction unknown.
+        $this->queryCode = null;
+        $p = BodaCommissionPayment::findOrFail($this->pay($rider, 100)->assertStatus(202)->json('payment.id'));
+        $this->travel(10)->minutes();
+        $this->artisan('boda:settle-commission-payments')->assertSuccessful();
+        $this->assertSame([null, null], [$p->refresh()->mpesa_receipt, $p->ledger_id]);
+        $paidAt = $p->created_at->copy()->addSeconds(40);
+
+        // Typed with the Paybill number riders pay by hand: refused naming P on its own code, nothing kept.
+        $this->book('TLSTK0001', '100', '600000', 'KP'.$p->id, $paidAt)->expectsOutputToContain("prompt(s) {$p->id} on 4123456")->assertFailed();
+        // Typed under a BR account, it may still be P's (stkQuery could settle P later): refused too.
+        $this->book('TLSTK0001', '100', '600000', 'BR'.$rider->id, $paidAt)->expectsOutputToContain("payment(s) {$p->id} (no receipt)")->assertFailed();
+        $this->assertSame([0, 0], [DB::table('boda_paybill_confirmations')->count(), $this->credits()]);
+        // On P's code it lands on P; stkQuery coming back later never credits it again.
+        $this->book('TLSTK0001', '100', '4123456', 'KP'.$p->id, $paidAt)->assertSuccessful();
+        $this->queryCode = '0';
+        $this->travel(2)->hours();
+        $this->artisan('boda:settle-commission-payments')->assertSuccessful();
+        $this->assertSame(['completed', 'TLSTK0001', 1], [$p->refresh()->status, $p->mpesa_receipt, $this->credits()]);
+
+        // Q settled on stkQuery alone: the same, so the booking is never credited beside it.
+        $q = BodaCommissionPayment::findOrFail($this->pay($rider, 100)->assertStatus(202)->json('payment.id'));
+        $this->travel(3)->minutes();
+        $this->artisan('boda:settle-commission-payments')->assertSuccessful();
+        $this->assertSame(['completed', null, 2], [$q->refresh()->status, $q->mpesa_receipt, $this->credits()]);
+        $this->book('TLSTK0002', '100', '600000', 'KP'.$q->id, $q->created_at->copy()->addSeconds(40))->expectsOutputToContain("prompt(s) {$q->id} on 4123456")->assertFailed();
+        $this->assertSame(2, $this->credits());
+
+        // A genuine KP<id> hand payment to the Paybill once Q's own is known: a payment of its own.
+        $this->book('TLSTK0002', '100', '4123456', 'KP'.$q->id, $q->created_at->copy()->addSeconds(40))->assertSuccessful();
+        $this->travel(3)->hours();
+        $this->book('TLHANDKP', '100', '600000', 'KP'.$q->id, $q->created_at->copy()->addHours(2))->assertSuccessful();
+        $this->assertSame(['TLSTK0002', 3], [$q->refresh()->mpesa_receipt, $this->credits()]);
+    }
+
+    #[Test]
+    public function a_booked_twin_hold_survives_a_later_copy_of_the_same_transaction(): void
+    {
+        $this->paybillOn();
+        DB::table('boda_pull_shortcodes')->update(['registered_at' => now()->subDays(3), 'pulled_to' => now()->subHours(3)]);
+        $rider = $this->makeRider();
+        $this->owe($rider, 600);
+        $real = now()->subHour();
+        // Live C2B lost; support books it with the TransID and the hour typed wrong.
+        $this->book('TLK3AB9XQZ', '200', '600000', 'BR'.$rider->id, $real->copy()->subHours(4))->assertSuccessful();
+        $byCode = ['600000' => [$this->pulled('TLK3AB9XQ2', $real, 'BR'.$rider->id, '200')], '4123456' => []];
+        $this->pullOn($byCode);
+        $this->artisan('boda:pull-paybill')->run();
+        $this->assertSame([null, 'booked_twin', 1], [...$this->kept('TLK3AB9XQ2'), $this->credits()]);
+
+        // Safaricom's delayed live copy (timed) never undoes the hold; support still decides with match-paybill.
+        $this->c2b(['BillRefNumber' => 'BR'.$rider->id, 'TransID' => 'TLK3AB9XQ2', 'TransAmount' => '200.00', 'TransTime' => $this->transTime($real)]);
+        $this->assertSame([null, 'booked_twin', 1], [...$this->kept('TLK3AB9XQ2'), $this->credits()]);
+        $this->artisan('boda:match-paybill', ['trans_id' => 'TLK3AB9XQ2', 'rider' => $rider->id, '--as-new' => true])->assertSuccessful();
+        $this->assertSame(2, $this->credits());
     }
 }
