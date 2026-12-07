@@ -521,6 +521,7 @@ final class CommissionPaymentsTest extends QueueTestCase
         $alert = PlatformAlert::where('event', 'boda.payment.unconfirmed')->sole();
         $this->assertSame('boda.payment.unconfirmed:'.$p->id, $alert->dedupe_key);
         $this->assertStringContainsString('KP'.$p->id, (string) $alert->summary);
+        $this->assertStringContainsString('boda:settle-payment '.$p->id.' --unpaid --statement-checked.', (string) $alert->summary);
         $this->assertStringNotContainsString('254712', json_encode($alert->toArray()));
 
         // A callback can't name its checkout; its own C2B still lands it.
@@ -3452,5 +3453,51 @@ final class CommissionPaymentsTest extends QueueTestCase
         DB::table('boda_pull_shortcodes')->update(['pulled_to' => now()->subHours(50)]);
         $this->artisan('boda:pull-paybill')->assertSuccessful();
         $this->assertSame(now()->subHours(47)->toIso8601String(), $this->gapTo('4123456'));
+    }
+
+    #[Test]
+    public function a_kp_booking_naming_a_sibling_prompt_outside_its_window_is_refused_but_each_at_its_own_time_lands(): void
+    {
+        $rider = $this->makeRider();
+        $this->owe($rider, 300);
+        $this->travel(1)->days();
+        $at = fn (BodaCommissionPayment $x): string => $x->created_at->copy()->addSeconds(30)->setTimezone('Africa/Nairobi')->format('Y-m-d H:i:s');
+        $book = fn (string $id, BodaCommissionPayment $named, string $paidAt) => $this->artisan('boda:book-paybill', ['brand' => 'testing', 'trans_id' => $id,
+            'amount' => '60', 'short_code' => '4123456', 'account' => 'KP'.$named->id, 'paid_at' => $paidAt, '--statement-checked' => true]);
+
+        // A lone open prompt booked outside its window (time read off the statement late): nothing else unknown, it lands.
+        $this->queryCode = null;
+        $z = BodaCommissionPayment::findOrFail($this->pay($rider, 60)->assertStatus(202)->json('payment.id'));
+        $this->travel(20)->minutes();
+        $book('TLLONE', $z, now()->subMinute()->setTimezone('Africa/Nairobi')->format('Y-m-d H:i:s'))->assertSuccessful();
+        $this->assertSame(['completed', 'TLLONE'], [$z->refresh()->status, $z->mpesa_receipt]);
+
+        // Two open prompts of 60, both paid: each booked at its own time lands; neither blocks the other.
+        $a = BodaCommissionPayment::findOrFail($this->pay($rider, 60)->assertStatus(202)->json('payment.id'));
+        $this->travel(3)->minutes();
+        $b = BodaCommissionPayment::findOrFail($this->pay($rider, 60)->assertStatus(202)->json('payment.id'));
+        $this->travel(1)->minutes();
+        $book('TLSIBA', $a, $at($a))->assertSuccessful();
+        $book('TLSIBB', $b, $at($b))->assertSuccessful();
+        $this->assertSame(['TLSIBA', 'TLSIBB'], [$a->refresh()->mpesa_receipt, $b->refresh()->mpesa_receipt]);
+        $this->assertSame(3, BodaRiderLedgerEntry::where('kind', 'commission_payment')->count());
+
+        // P1 settled on stkQuery alone (its own X unknown), P2 open: X typed as KP<P2> at P1's time would credit P2 too.
+        $this->queryCode = '0';
+        $this->travel(3)->minutes();
+        $p1 = BodaCommissionPayment::findOrFail($this->pay($rider, 60)->assertStatus(202)->json('payment.id'));
+        $this->travel(3)->minutes();
+        $this->artisan('boda:settle-commission-payments')->assertSuccessful();
+        $this->assertSame(['completed', null], [$p1->refresh()->status, $p1->mpesa_receipt]);
+        $this->queryCode = null;
+        $this->travel(10)->minutes();
+        $p2 = BodaCommissionPayment::findOrFail($this->pay($rider, 60)->assertStatus(202)->json('payment.id'));
+        $this->travel(1)->minutes();
+        $book('TLX', $p2, $at($p1))->expectsOutputToContain('prompt(s) '.$p1->id)->assertFailed();
+        $this->assertSame([null, null], [$p2->refresh()->mpesa_receipt, $p2->ledger_id]);
+        $this->assertSame(4, BodaRiderLedgerEntry::where('kind', 'commission_payment')->count());
+        // At P2's own time it is P2's: it lands.
+        $book('TLX', $p2, $at($p2))->assertSuccessful();
+        $this->assertSame(['completed', 'TLX'], [$p2->refresh()->status, $p2->mpesa_receipt]);
     }
 }

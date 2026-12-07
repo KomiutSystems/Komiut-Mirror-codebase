@@ -763,8 +763,8 @@ final class CommissionPayments
             return 'no_rider';
         }
         // Refused before anything is kept, so a mistyped booking leaves no row behind.
-        if ($this->kpRefused((object) ['trans_id' => $transId, 'account' => trim($account), 'amount_cents' => CommissionPolicy::cents($amount), 'short_code' => trim($shortCode)],
-            $brand, $rider, $asNew)) {
+        if ($this->kpRefused((object) ['brand' => $brand, 'trans_id' => $transId, 'account' => trim($account), 'amount_cents' => CommissionPolicy::cents($amount),
+            'short_code' => trim($shortCode), 'paid_at' => $paidAt->copy()->utc()->toDateTimeString()], $brand, $rider, $asNew, typed: true)) {
             return 'prompt_receipt_unknown';
         }
         $row = $this->keep($brand, [
@@ -922,9 +922,11 @@ final class CommissionPayments
      * Whether a KP<id> row must not be booked apart from a prompt: as new while
      * its own prompt's transaction is unknown or is this one; or, landing on no
      * prompt (as new, or not its amount), while any prompt it could belong to is
-     * unknown (an amount or id typed wrong), whatever the amount.
+     * unknown (an amount or id typed wrong), whatever the amount; or, typed by
+     * support, crediting its prompt though paid outside that prompt's window
+     * while another is unknown.
      */
-    private function kpRefused(object $row, string $brand, BodaRider $rider, bool $asNew): bool
+    private function kpRefused(object $row, string $brand, BodaRider $rider, bool $asNew, bool $typed = false): bool
     {
         $own = $this->ownPrompt($row, $brand);
         if ($own !== null && $own->failure === self::DUPLICATE) {
@@ -933,6 +935,10 @@ final class CommissionPayments
         }
         if ($asNew && $own !== null && ($own->ledger_id === null || $own->mpesa_receipt === null || $own->mpesa_receipt === (string) $row->trans_id)) {
             return true;
+        }
+        if ($typed && ! $asNew && $own !== null && $own->ledger_id === null && $this->promptFor($row) === null) {
+            // Support typed it: crediting its prompt though paid outside that prompt's window, it may be a sibling's (id typed wrong).
+            return array_diff($this->unknownPrompts($row, $brand, (int) $rider->id), [(int) $own->id]) !== [];
         }
 
         return ($asNew || $own === null) && $this->unknownPrompts($row, $brand, (int) $rider->id) !== [];
@@ -1299,7 +1305,7 @@ final class CommissionPayments
             // Settled receipt-less here and its own transaction credited again on another payment.
             Log::error('boda commission: one M-Pesa transaction credited on two payments', ['payment_id' => $payment->id, 'other_id' => $other->id]);
             $this->alertPayment($payment, 'boda.payment.double_credit', 'critical', 'Boda fee payment credited twice',
-                "its own transaction {$receipt} is also credited as payment {$other->id}. Reverse one in the rider's ledger.", ['other_payment_id' => (int) $other->id, 'receipt' => $receipt]);
+                "the callback names {$receipt}, which is credited as payment {$other->id}. Check {$receipt} on the statement; if it is this prompt's, reverse one.", ['other_payment_id' => (int) $other->id, 'receipt' => $receipt]);
 
             return;
         }
@@ -1523,12 +1529,9 @@ final class CommissionPayments
                 $pulled = in_array(ltrim($code, '0'), array_map(fn (string $c): string => ltrim($c, '0'), $this->pullShortCodes((string) $p->brand)), true)
                     && self::pullRegistered((string) $p->brand, $code) && ! PaybillPull::blind((string) $p->brand, $code);
                 $this->alertPayment($p, 'boda.payment.unconfirmed', 'high', 'Boda fee prompt unconfirmed',
-                    'M-Pesa never confirmed sending this prompt and no callback can name it. '
-                    .($pulled ? 'The hourly Pull finds it if paid (then boda:match-paybill <TransID> '.$p->rider_id.' if kept). Else' : "Pull does not cover shortcode {$code}, so nothing will find it:")
-                    .' check the statement for account '.self::promptAccount($p)
-                    .($kept->isEmpty() ? '' : ' (kept: '.$kept->pluck('trans_id')->implode(', ').')').": boda:ingest-paybill {$p->brand} <TransID> --short-code={$code} within 48h"
-                    .' then boda:match-paybill <TransID> '.$p->rider_id.', else boda:book-paybill; not there: boda:settle-payment '.$p->id.' --unpaid --statement-checked.',
-                    ['kept_trans_ids' => $kept->pluck('trans_id')->values()->all()]);
+                    'push answer lost, no callback can name it. '.($pulled ? 'The hourly Pull finds it if paid (48h).' : "Pull does not cover shortcode {$code}.")
+                    .' Statement: found, boda:book-paybill (kept: match-paybill); absent, boda:settle-payment '.$p->id.' --unpaid --statement-checked.',
+                    ['kept_trans_ids' => $kept->pluck('trans_id')->values()->all(), 'short_code' => $code]);
             }
         }
     }
