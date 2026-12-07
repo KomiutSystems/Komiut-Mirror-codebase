@@ -2480,6 +2480,15 @@ final class CommissionPaymentsTest extends QueueTestCase
         $this->artisan('boda:pull-paybill')->assertSuccessful();
         $this->assertSame('2026-12-06T07:15:00+00:00', Carbon::parse((string) DB::table('boda_pull_shortcodes')->where('short_code', '600000')->value('gap_from'), 'UTC')->toIso8601String());
         $this->assertTrue(PlatformAlert::where('dedupe_key', 'boda.paybill.pull_gap:testing:600000')->exists());
+
+        // Support can book from that gap at once (Pull never had it); never what Pull covers.
+        $book = fn (string $id, string $at) => $this->artisan('boda:book-paybill', ['brand' => 'testing', 'trans_id' => $id, 'amount' => '20', 'short_code' => '600000',
+            'account' => 'BR'.$rider->id, 'paid_at' => $at, '--statement-checked' => true]);
+        $this->travel(30)->minutes();
+        CommissionPayments::recordPullRegistration('testing', '600000'); // registered again: the first registration still counts
+        $book('TLAFTERREG', '2026-12-06 13:20:00')->expectsOutputToContain('within_pull')->assertFailed();
+        $book('TLLOSTBEFORE', '2026-12-06 11:30:00')->assertSuccessful();
+        $this->assertSame('completed', BodaCommissionPayment::where('mpesa_receipt', 'TLLOSTBEFORE')->value('status'));
     }
 
     #[Test]
@@ -2532,6 +2541,16 @@ final class CommissionPaymentsTest extends QueueTestCase
         $this->travel(1)->hours();
         $this->artisan('boda:pull-paybill')->assertSuccessful();
         $this->assertSame($pulls, $this->pullsOf('600000'));
+
+        // Support books a payment from the gap on the code no longer configured: credited once.
+        $rider = $this->makeRider();
+        $this->owe($rider, 100);
+        $book = fn () => $this->artisan('boda:book-paybill', ['brand' => 'testing', 'trans_id' => 'TLINGAP', 'amount' => '40', 'short_code' => '600000',
+            'account' => 'BR'.$rider->id, 'paid_at' => '2026-12-07 10:00:00', '--statement-checked' => true]);
+        $book()->assertSuccessful();
+        $book()->assertFailed();
+        $this->assertSame('completed', BodaCommissionPayment::where('mpesa_receipt', 'TLINGAP')->value('status'));
+        $this->assertSame(1, BodaRiderLedgerEntry::where('kind', 'commission_payment')->count());
     }
 
     #[Test]
@@ -2576,6 +2595,7 @@ final class CommissionPaymentsTest extends QueueTestCase
     #[Test]
     public function book_paybill_refuses_what_pull_or_a_kept_body_can_still_supply(): void
     {
+        DB::table('boda_pull_shortcodes')->update(['registered_at' => now()->subDays(3)]);
         $rider = $this->makeRider();
         $this->owe($rider, 100);
         $book = fn (string $id, Carbon $at) => $this->artisan('boda:book-paybill', ['brand' => 'testing', 'trans_id' => $id, 'amount' => '50', 'short_code' => '4123456',

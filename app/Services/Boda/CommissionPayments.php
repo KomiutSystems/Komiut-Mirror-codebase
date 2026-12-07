@@ -200,8 +200,9 @@ final class CommissionPayments
     {
         $code = ltrim(trim($shortCode), '0');
         $before = DB::table('boda_pull_shortcodes')->where('brand', $brand)->get()->first(fn (object $r): bool => ltrim(trim((string) $r->short_code), '0') === $code);
+        // registered_at stays the first registration: Pull never covered what came before it.
         DB::table('boda_pull_shortcodes')->upsert([[
-            'brand' => $brand, 'short_code' => $before->short_code ?? trim($shortCode), 'registered_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+            'brand' => $brand, 'short_code' => $before->short_code ?? trim($shortCode), 'registered_at' => $before?->registered_at ?? now(), 'created_at' => now(), 'updated_at' => now(),
         ]], ['brand', 'short_code'], ['registered_at', 'updated_at']);
         $since = $before?->registered_at === null ? self::takenSince($brand, $code) : null;
         if ($since !== null && $since->lt(now())) {
@@ -612,14 +613,21 @@ final class CommissionPayments
         if (preg_match('/^[A-Z0-9]{1,32}$/', $transId) !== 1 || CommissionPolicy::cents($amount) <= 0) {
             return 'invalid';
         }
-        if (! in_array(ltrim(trim($shortCode), '0'), $this->paybillShortCodes($brand), true)) {
+        // A code dropped from config that Pull still knows (its gaps are booked here) is the brand's too.
+        $code = ltrim(trim($shortCode), '0');
+        $listed = in_array($code, $this->paybillShortCodes($brand), true);
+        $pull = DB::table('boda_pull_shortcodes')->where('brand', $brand)->get()->first(fn (object $r): bool => ltrim(trim((string) $r->short_code), '0') === $code);
+        if (! $listed && $pull === null) {
             return 'other_shortcode';
         }
         if ($paidAt->gt(now())) {
             return 'future_time';
         }
         // Safaricom's own copy is still there: boda:ingest-paybill takes it, never typed fields.
-        if ($paidAt->gt(now()->subHours(PaybillPull::MAX_HOURS)) && self::pullRegistered($brand, $shortCode)) {
+        // Not for a window Pull never covered: before the code's registration, or in an open gap.
+        $unpullable = ($pull?->registered_at !== null && $paidAt->lt(Carbon::parse((string) $pull->registered_at, 'UTC')))
+            || ($pull?->gap_from !== null && $paidAt->betweenIncluded(Carbon::parse((string) $pull->gap_from, 'UTC'), Carbon::parse((string) $pull->gap_to, 'UTC')));
+        if ($paidAt->gt(now()->subHours(PaybillPull::MAX_HOURS)) && self::pullRegistered($brand, $shortCode) && ! $unpullable) {
             return 'within_pull';
         }
         if (DB::table('boda_paybill_confirmations')->where('trans_id', $transId)->exists()) {
@@ -648,7 +656,7 @@ final class CommissionPayments
             return 'invalid';
         }
 
-        return $this->matchPaybill($transId, $rider, $asNew);
+        return $this->matchPaybill($transId, $rider, $asNew, ! $listed);
     }
 
     /**
