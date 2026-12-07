@@ -60,7 +60,8 @@ class BookBodaPaybill extends Command
                 'within_pull' => 'within_pull: Pull may still deliver it. boda:ingest-paybill now, or book from '
                     .CommissionPayments::bookableFrom($paidAt)->setTimezone('Africa/Nairobi')->format('Y-m-d H:i:s').' Nairobi.',
                 'already_kept' => 'already_kept: Safaricom\'s copy is held, use boda:match-paybill.',
-                'in_log' => 'in_log: Safaricom delivered it (mpesa_logs): boda:ingest-paybill --from-log, then boda:match-paybill.',
+                'in_log' => 'in_log: Safaricom delivered its C2B body (mpesa_logs): boda:ingest-paybill --from-log, then boda:match-paybill if kept.',
+                'in_pull_log' => 'in_pull_log: Pull returned it and recording it failed (see the error log): fix that, then boda:ingest-paybill within 48h.',
                 'refused_callback' => 'refused_callback: Safaricom posted it and the address check refused it (refused_callbacks '
                     .implode(', ', $payments->refusedCallbackIds()).'): payments:replay-refused once the sender is confirmed.',
                 'already_paid' => 'already_paid: a fee payment holds that TransID.',

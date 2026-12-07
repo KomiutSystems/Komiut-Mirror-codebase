@@ -2687,13 +2687,15 @@ final class CommissionPaymentsTest extends QueueTestCase
         $held = BodaCommissionPayment::findOrFail($this->pay($rider, 60)->assertStatus(202)->json('payment.id'));
         $this->daraja($held, '0', 'TLHELD');
         $book('TLLOGGED', $old)->expectsOutputToContain('in_log')->assertFailed();
-        $book('TLPULLED', $old)->expectsOutputToContain('in_log')->assertFailed();
+        $book('TLPULLED', $old)->expectsOutputToContain('in_pull_log')->assertFailed();
         $book('TLREFUSED', $old)->expectsOutputToContain("refused_callback: Safaricom posted it and the address check refused it (refused_callbacks {$refused})")->assertFailed();
         $book('TLHELD', $old)->expectsOutputToContain('already_paid')->assertFailed();
         $this->assertSame(0, DB::table('boda_paybill_confirmations')->count());
         $this->assertSame(0, BodaRiderLedgerEntry::where('kind', 'commission_payment')->count());
 
-        // A TransID found only inside another one's value is no trace of it; past 48h with none, it is credited once.
+        // A TransID found only inside another one's value, or logged by another system (a matatu till), is no trace of
+        // Safaricom's copy to us; past 48h with none, it is credited once.
+        MpesaLog::create(['trans_id' => 'TLNOTANID', 'log' => '{}', 'ip_address' => 'daraja-pull']);
         $book('TLNOTANID', $old)->assertSuccessful();
         $book('TLOLD', $old)->assertSuccessful();
         $book('TLOLD', $old)->expectsOutputToContain('already_kept')->assertFailed();
@@ -2871,6 +2873,35 @@ final class CommissionPaymentsTest extends QueueTestCase
             $lost()->assertSuccessful();
         }
         $this->assertSame(2, BodaCommissionPayment::whereIn('mpesa_receipt', ['TLLOSTREKEYED', 'TLLOSTBLIND'])->where('status', 'completed')->count());
+    }
+
+    #[Test]
+    public function a_payment_safaricom_posted_from_an_address_we_refused_is_never_booked_by_hand(): void
+    {
+        $this->paybillOn();
+        $rider = $this->makeRider();
+        $this->owe($rider, 300);
+        $this->queryCode = null;
+        $p = BodaCommissionPayment::findOrFail($this->pay($rider, 60)->assertStatus(202)->json('payment.id'));
+        // A new Safaricom address not yet listed: its C2B and its prompt callback are refused and kept as they came.
+        config(['services.safaricom.source_ips' => ['196.201.214.200']]);
+        $from = $this->withServerVariables(['REMOTE_ADDR' => '10.9.9.9']);
+        $from->postJson('/api/boda/commission/c2b/'.self::C2B_SECRET.'/confirmation', ['TransactionType' => 'Pay Bill', 'TransID' => 'TLREFUSEDC2B',
+            'TransTime' => '20261206101500', 'TransAmount' => '40', 'BusinessShortCode' => '600000', 'BillRefNumber' => 'BR'.$rider->id, 'MSISDN' => '254712345678'])->assertForbidden();
+        $from->postJson('/api/boda/commission/payments/'.$p->callback_nonce.'/callback', ['Body' => ['stkCallback' => ['MerchantRequestID' => 'm',
+            'CheckoutRequestID' => $p->rail_reference, 'ResultCode' => 0, 'ResultDesc' => 'x',
+            'CallbackMetadata' => ['Item' => [['Name' => 'Amount', 'Value' => 60], ['Name' => 'MpesaReceiptNumber', 'Value' => 'TLREFUSEDSTK']]]]]])->assertForbidden();
+        $this->assertSame(2, DB::table('refused_callbacks')->count());
+        $this->assertNull($p->refresh()->mpesa_receipt);
+
+        // Past Pull's 48h: payments:replay-refused can still deliver either, so neither is booked by hand.
+        $this->travel(3)->days();
+        foreach (['TLREFUSEDC2B' => '40', 'TLREFUSEDSTK' => '60'] as $id => $amount) {
+            $this->artisan('boda:book-paybill', ['brand' => 'testing', 'trans_id' => $id, 'amount' => $amount, 'short_code' => '600000', 'account' => 'BR'.$rider->id,
+                'paid_at' => now()->subDays(3)->setTimezone('Africa/Nairobi')->format('Y-m-d H:i:s'), '--statement-checked' => true])
+                ->expectsOutputToContain('refused_callback')->assertFailed();
+        }
+        $this->assertSame([0, 0], [DB::table('boda_paybill_confirmations')->count(), BodaRiderLedgerEntry::where('kind', 'commission_payment')->count()]);
     }
 
     #[Test]

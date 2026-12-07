@@ -674,7 +674,7 @@ final class CommissionPayments
      * statement that Safaricom can no longer deliver, then credit it as
      * match-paybill does. Only then can a TransID typed wrong never be followed
      * by Safaricom's real copy crediting again: paid over Pull's 48h ago, and no
-     * trace of it anywhere (kept row, mpesa_logs, refused callback, a receipt).
+     * trace of it anywhere (kept row, boda mpesa_logs, refused callback, a receipt).
      * A KP<id> (prompt) payment is never booked: its prompt settles on stkQuery,
      * Pull, a kept body or a kept row (match-paybill), or closes --unpaid.
      */
@@ -702,8 +702,11 @@ final class CommissionPayments
         if (DB::table('boda_paybill_confirmations')->where('trans_id', $transId)->exists()) {
             return 'already_kept';
         }
-        if (DB::table('mpesa_logs')->where('trans_id', $transId)->exists()) {
-            return 'in_log';
+        // Safaricom's copy reached us (C2B body, Pull row) but was never kept.
+        $logged = DB::table('mpesa_logs')->where('trans_id', $transId)
+            ->where(fn ($q) => $q->where('ip_address', 'like', 'boda-c2b:%')->orWhere('ip_address', 'like', 'boda-pull:%'))->pluck('ip_address')->all();
+        if ($logged !== []) {
+            return array_filter($logged, fn ($ip): bool => str_starts_with((string) $ip, 'boda-c2b:')) !== [] ? 'in_log' : 'in_pull_log';
         }
         if (($this->refused = $this->refusedCallbacks($transId)) !== []) {
             return 'refused_callback';
