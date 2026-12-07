@@ -20,6 +20,8 @@ use App\Models\User;
 use App\Services\Notifications\DeliveryCondition;
 use App\Services\Notifications\NotificationService;
 use App\Services\Notifications\PushPayload;
+use App\Services\Routing\Point;
+use App\Services\Routing\Router;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -48,6 +50,7 @@ final class Dispatcher
         private readonly NotificationService $notifications,
         private readonly CommissionPolicy $commissions,
         private readonly DispatchOrder $order,
+        private readonly Router $router,
     ) {}
 
     /**
@@ -79,7 +82,9 @@ final class Dispatcher
         $dLat = (float) $trip['dropoff_latitude'];
         $dLng = (float) $trip['dropoff_longitude'];
 
-        $quote = $this->pricing->quote($pLat, $pLng, $dLat, $dLng, $brand, $class);
+        // The same road the quote priced: ResilientRouter's cache answers for the same coordinates, router up or down.
+        $route = config('boda.fare_distance', 'straight') === 'road' ? $this->router->route(new Point($pLat, $pLng), new Point($dLat, $dLng)) : null;
+        $quote = $this->pricing->quote($pLat, $pLng, $dLat, $dLng, $brand, $class, $route);
 
         if ($expectedFare !== null && abs($expectedFare - $quote['fare']) >= 0.005) {
             return DispatchResult::refused(409, 'The fare has changed. Please confirm the new price.', 'fare_changed', [

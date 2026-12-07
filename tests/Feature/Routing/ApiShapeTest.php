@@ -52,6 +52,9 @@ final class ApiShapeTest extends QueueTestCase
         'P3E' => [
             'rider_me' => ['rider.offline_reason'],
         ],
+        'R1' => [
+            'quote' => ['route', 'route.polyline', 'route.distance_m', 'route.duration_s'],
+        ],
     ];
 
     protected function setUp(): void
@@ -294,12 +297,14 @@ final class ApiShapeTest extends QueueTestCase
     }
 
     #[Test]
-    public function the_phase_one_a_api_paths_make_no_http_calls(): void
+    public function the_phase_one_a_api_paths_make_no_http_calls_beyond_the_quotes_one_route(): void
     {
         $rider = $this->riderNearPickup(0.4);
         $passenger = $this->makePassenger();
         Sanctum::actingAs($passenger);
         $this->getJson(self::API.'/quote?'.http_build_query($this->trip()))->assertOk();
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request): bool => str_contains($request->url(), '/route/v1/driving/'));
 
         $ride = $this->requestRide($passenger);
         Sanctum::actingAs($rider->user);
@@ -319,7 +324,8 @@ final class ApiShapeTest extends QueueTestCase
             'longitude' => $this->pickupLng,
         ])->assertStatus(202);
 
-        Http::assertNothingSent();
+        // Request, offer, accept, polls and pings: still only the quote's route.
+        Http::assertSentCount(1);
     }
 
     private function assertSnapshot(string $name, TestResponse $response): void
