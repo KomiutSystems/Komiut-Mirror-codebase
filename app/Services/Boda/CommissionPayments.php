@@ -740,25 +740,40 @@ final class CommissionPayments
     }
 
     /**
-     * refused_callbacks rows for boda's callbacks whose JSON body names $transId:
-     * payments:replay-refused can still deliver it. Ids only.
+     * Not-yet-replayed refused_callbacks rows a replay would deliver as Safaricom's
+     * copy of $transId: a C2B confirmation on a secret we issued, for one of our
+     * shortcodes, or a prompt callback on a real payment's nonce and checkout.
+     * Anything else (a guessed URL, a validation post, junk) proves nothing. Ids only.
      *
      * @return list<int>
      */
     private function refusedCallbacks(string $transId): array
     {
         $out = [];
-        $rows = DB::table('refused_callbacks')->where('path', 'like', '%/boda/commission/%')
-            ->where('body', 'ilike', '%'.$transId.'%')->orderBy('id')->limit(50)->get(['id', 'body']);
+        $rows = DB::table('refused_callbacks')->where('path', 'like', '%/boda/commission/%')->whereNull('replayed_at')
+            ->where('body', 'ilike', '%'.$transId.'%')->orderBy('id')->limit(50)->get(['id', 'path', 'body']);
         foreach ($rows as $r) {
-            $found = false;
             $body = json_decode((string) $r->body, true);
-            if (is_array($body)) {
-                array_walk_recursive($body, function ($v) use ($transId, &$found): void {
-                    $found = $found || (is_scalar($v) && strtoupper(trim((string) $v)) === $transId);
-                });
+            if (! is_array($body)) {
+                continue;
             }
-            if ($found) {
+            if (preg_match('#(?:^|/)boda/commission/c2b/([A-Za-z0-9_-]{32,128})/confirmation$#', (string) $r->path, $m) === 1) {
+                $brand = $this->brandForC2bSecret($m[1]);
+                $code = is_scalar($body['BusinessShortCode'] ?? null) ? ltrim(trim((string) $body['BusinessShortCode']), '0') : '';
+                $ok = $brand !== null && is_scalar($body['TransID'] ?? null) && strtoupper(trim((string) $body['TransID'])) === $transId
+                    && is_numeric($body['TransAmount'] ?? null) && CommissionPolicy::cents((float) $body['TransAmount']) > 0 && $code !== ''
+                    && (in_array($code, $this->paybillShortCodes($brand), true)
+                        || DB::table('boda_pull_shortcodes')->where('brand', $brand)->whereRaw("ltrim(short_code, '0') = ?", [$code])->exists());
+            } elseif (preg_match('#(?:^|/)boda/commission/payments/([a-f0-9]{64})/callback$#', (string) $r->path, $m) === 1) {
+                $p = BodaCommissionPayment::where('callback_nonce', $m[1])->first();
+                $cb = (array) ($body['Body']['stkCallback'] ?? []);
+                $receipt = strtoupper(trim((string) ($this->items((array) ($cb['CallbackMetadata']['Item'] ?? []))['MpesaReceiptNumber'] ?? '')));
+                $ok = $p !== null && $p->rail_reference !== null && $this->ownCheckout($p, $cb) && (string) ($cb['ResultCode'] ?? '') === '0'
+                    && $receipt === $transId && $p->mpesa_receipt !== $transId;
+            } else {
+                $ok = false;
+            }
+            if ($ok) {
                 $out[] = (int) $r->id;
             }
         }
@@ -785,7 +800,7 @@ final class CommissionPayments
             return 'unmatched';
         }
         if ($row->payment_id === null) {
-            $linked = $this->link($row, $forRider, $asNew);
+            $linked = $this->link($row, $forRider, $asNew, $forRider !== null ? $manual : null);
             if (is_string($linked)) {
                 return $linked;
             }
@@ -807,9 +822,10 @@ final class CommissionPayments
      * Links the confirmation to its payment row (made here if need be), or says why
      * not. Safaricom's delivery lands a KP<id> payment on its prompt inside the
      * prompt's window or when it is the prompt's receipt; support (forRider) on any
-     * payment that could be its own.
+     * payment that could be its own. $manual is written with the link, so a credit
+     * recovery finishes after a failed settle is still support's.
      */
-    private function link(object $row, ?BodaRider $forRider, bool $asNew = false): ?string
+    private function link(object $row, ?BodaRider $forRider, bool $asNew = false, ?string $manual = null): ?string
     {
         $asNew = $asNew && $forRider !== null;
         $own = $asNew ? null : $this->ownPrompt($row, (string) $row->brand);
@@ -828,7 +844,7 @@ final class CommissionPayments
             return 'other_rider';
         }
 
-        return DB::transaction(function () use ($row, $rider, $prompt): ?string {
+        return DB::transaction(function () use ($row, $rider, $prompt, $forRider, $manual): ?string {
             $this->ledger->lockRider((int) $rider->id);
             $fresh = DB::table('boda_paybill_confirmations')->where('id', $row->id)->lockForUpdate()->first();
             if ($fresh->payment_id !== null) {
@@ -855,12 +871,19 @@ final class CommissionPayments
                     return 'unmatched';
                 }
                 if ($p->mpesa_receipt === null) {
-                    // Settled on stkQuery alone, it takes this as its receipt and is not credited again. Were it
-                    // a second payment, the prompt's own transaction still reaches us (Pull) as second_payment.
-                    $p->forceFill(['mpesa_receipt' => $transId, 'paid_at' => $p->paid_at ?? $fresh->paid_at])->save();
+                    // Settled on stkQuery alone, it takes this as its receipt and is not credited again (its credit
+                    // keeps its day). Were it a second payment, the prompt's own transaction still reaches us (Pull)
+                    // as second_payment; past 48h only the statement says, so support adopting it is alerted.
+                    $p->forceFill($p->ledger_id !== null ? ['mpesa_receipt' => $transId]
+                        : ['mpesa_receipt' => $transId, 'paid_at' => $p->paid_at ?? $fresh->paid_at, 'manual' => $manual ?? $p->manual])->save();
                     if ($p->ledger_id !== null) {
                         DB::afterCommit(fn () => $this->announce($p->refresh()));
+                        if ($forRider !== null) {
+                            $this->alertAdopted($p, $transId);
+                        }
                     }
+                } elseif ($p->ledger_id === null && $manual !== null) {
+                    $p->forceFill(['manual' => $manual])->save();
                 }
                 $paymentId = $p->id;
             } else {
@@ -873,12 +896,15 @@ final class CommissionPayments
                         return 'unmatched';
                     }
                     $paymentId = $existing->id;
+                    if ($existing->ledger_id === null && $manual !== null) {
+                        $existing->forceFill(['manual' => $manual])->save();
+                    }
                 } else {
                     $paymentId = BodaCommissionPayment::create([
                         'brand' => $rider->brand, 'rider_id' => $rider->id, 'amount_cents' => (int) $fresh->amount_cents,
                         'phone' => Phone::msisdn((string) $fresh->msisdn), 'via' => BodaCommissionPayment::PAYBILL,
                         'status' => BodaCommissionPayment::PENDING, 'short_code' => $fresh->short_code,
-                        'mpesa_receipt' => $transId, 'paid_at' => $fresh->paid_at,
+                        'mpesa_receipt' => $transId, 'paid_at' => $fresh->paid_at, 'manual' => $manual,
                     ])->id;
                 }
             }
@@ -1034,6 +1060,19 @@ final class CommissionPayments
             dedupeKey: 'boda.paybill.kept:'.$transId,
             windowMinutes: 1440,
         ));
+    }
+
+    /**
+     * Support matched a KP<id> payment as the receipt of a prompt credited on
+     * stkQuery without one. If it was a second payment, the statement shows
+     * another KP<id> line: that one was never credited. Sent after commit.
+     */
+    private function alertAdopted(BodaCommissionPayment $p, string $transId): void
+    {
+        $this->alertPayment($p, 'boda.payment.receipt_adopted', 'high', 'Boda fee receipt adopted by support',
+            "{$transId} matched as its receipt; it was credited on stkQuery without one. Another ".self::promptAccount($p).' line on the statement '
+            ."= a 2nd payment never credited: super ledger adjustment, note 'fee payment {$p->id} <TransID>'.",
+            ['trans_id' => $transId]);
     }
 
     /** Kept payments nobody resolved are alerted again each day, so none sits forgotten. */
@@ -1474,7 +1513,7 @@ final class CommissionPayments
                 // Safaricom's time only (Pull's backstop reads it); completed_at says when it settled.
                 'paid_at' => $fresh->paid_at ?? $paidAt,
                 'completed_at' => now(),
-                'manual' => $manual,
+                'manual' => $fresh->manual ?? $manual,
             ])->save();
             $this->ledger->settle((int) $fresh->rider_id);
 
@@ -1537,9 +1576,8 @@ final class CommissionPayments
                 $pulled = in_array(ltrim($code, '0'), array_map(fn (string $c): string => ltrim($c, '0'), $this->pullShortCodes((string) $p->brand)), true)
                     && self::pullRegistered((string) $p->brand, $code) && ! PaybillPull::blind((string) $p->brand, $code);
                 $this->alertPayment($p, 'boda.payment.unconfirmed', 'high', 'Boda fee prompt unconfirmed',
-                    'push answer lost, no callback can name it. '.($pulled ? 'The hourly Pull finds it if paid (48h).' : "Pull does not cover shortcode {$code}.")
-                    .' Statement: found, boda:ingest-paybill within 48h (kept: match-paybill); absent, boda:settle-payment '.$p->id.' --unpaid --statement-checked.',
-                    ['kept_trans_ids' => $kept->pluck('trans_id')->values()->all(), 'short_code' => $code]);
+                    'no checkout; '.($pulled ? 'Pull finds it if paid (48h).' : "Pull does not cover {$code} (ingest-paybill).").self::statementSteps($p),
+                    ['kept_trans_ids' => $kept->pluck('trans_id')->values()->all(), 'short_code' => $code, 'steps' => self::statementSteps($p)]);
             }
         }
     }
@@ -1559,9 +1597,9 @@ final class CommissionPayments
                 $p = BodaCommissionPayment::findOrFail($id);
                 Log::error('boda commission: a callback receipt never confirmed by Daraja past the lookback', ['payment_id' => $p->id]);
                 $this->alertPayment($p, 'boda.payment.unverified_receipt', 'critical', 'Boda fee payment not confirmed',
-                    "M-Pesa called back paid ({$p->mpesa_receipt}) but stkQuery never confirmed it in ".self::lookbackHours().'h; still asked hourly. '
-                    ."Check the statement: if {$p->mpesa_receipt} is there, boda:settle-payment {$p->id} (or boda:ingest-paybill within 48h); if not, leave it.",
-                    ['receipt' => $p->mpesa_receipt]);
+                    "callback named {$p->mpesa_receipt}, never confirmed; settle-payment {$p->id} asks again."
+                    .self::statementSteps($p, (string) $p->mpesa_receipt).' Absent: leave it.',
+                    ['receipt' => $p->mpesa_receipt, 'steps' => self::statementSteps($p, (string) $p->mpesa_receipt)]);
             }
         }
 
@@ -1593,6 +1631,15 @@ final class CommissionPayments
         }
     }
 
+    /** What support does with a prompt found, or not, on the statement: no command credits it past Pull's 48h. */
+    private static function statementSteps(BodaCommissionPayment $p, string $transId = '<TransID>'): string
+    {
+        $from = self::bookableFrom($p->created_at)->setTimezone('Africa/Nairobi')->format('m-d H:i');
+
+        return " Paid, none credited after {$from}: super ledger adjustment 'fee payment {$p->id} {$transId}', then settle-payment {$p->id} --adjusted --statement-checked."
+            .($p->failure === self::UNCONFIRMED ? ' Not paid: --unpaid --statement-checked.' : '');
+    }
+
     /** @param  list<int>  $ids  newly marked unanswered */
     private function alertUnanswered(string $brand, array $ids): void
     {
@@ -1603,8 +1650,8 @@ final class CommissionPayments
             severity: 'high',
             class: 'alert',
             title: 'Boda fee prompts never answered',
-            summary: count($ids)." {$brand} fee prompt(s) without a final stkQuery answer in ".self::lookbackHours()."h ({$open} open, e.g. {$ids[0]}), left open. "
-                .'Each: boda:settle-payment <id> asks again; its KP<id> payment kept: boda:match-paybill; not on the statement: boda:settle-payment <id> --unpaid --statement-checked.',
+            summary: count($ids)." {$brand} prompt(s) with no final stkQuery answer in ".self::lookbackHours()."h ({$open} open, e.g. {$ids[0]}). Each: settle-payment <id> asks; kept: match-paybill; "
+                ."paid past 48h: super ledger adjustment, note 'fee payment <id> <TransID>', then settle-payment <id> --adjusted --statement-checked; absent: --unpaid --statement-checked.",
             brand: $brand,
             subject: ['type' => 'boda_commission_payment', 'id' => 'unanswered'],
             data: ['payment_ids' => array_slice($ids, 0, 50), 'open' => $open],
@@ -1691,6 +1738,7 @@ final class CommissionPayments
         // a few per run behind fresh ones. The rest are marked and alerted (closePastLookback); support asks.
         $lookback = $now->copy()->subHours(self::lookbackHours());
         $due = fn () => BodaCommissionPayment::whereNull('ledger_id')->where('via', BodaCommissionPayment::STK)->whereNotNull('rail_reference')
+            ->whereRaw("coalesce(failure, '') <> ?", [self::DUPLICATE])
             ->where(fn (Builder $q) => $q->whereNull('next_check_at')->orWhere('next_check_at', '<=', $now))
             ->where(fn (Builder $q) => $q
                 ->where(fn (Builder $q) => $q->where('status', BodaCommissionPayment::PENDING)
@@ -1825,6 +1873,55 @@ final class CommissionPayments
             return 'not_open';
         }
         Log::info('boda commission: prompt closed by support, not on the statement', ['payment_id' => $id]);
+        $this->announce($payment->refresh());
+
+        return $payment;
+    }
+
+    /**
+     * Support: a prompt every automated path missed (unconfirmed, unanswered,
+     * unverified_receipt), found on the statement past Pull's 48h, was credited
+     * by the super ledger adjustment noted "fee payment <id> ...". Closes it as
+     * duplicate (its money is on that entry), so no later stkQuery or copy
+     * credits it again. Credits nothing.
+     *
+     * @return BodaCommissionPayment|string not_found|not_stk|settled|not_open|within_pull|no_adjustment
+     */
+    public function closeAdjusted(int $id): BodaCommissionPayment|string
+    {
+        $payment = BodaCommissionPayment::find($id);
+        if ($payment === null || $payment->via !== BodaCommissionPayment::STK) {
+            return $payment === null ? 'not_found' : 'not_stk';
+        }
+        $open = [self::UNCONFIRMED, self::UNANSWERED, self::UNVERIFIED_RECEIPT];
+        if ($payment->isSettled() || ! in_array($payment->failure, $open, true)) {
+            return $payment->isSettled() ? 'settled' : 'not_open';
+        }
+        if (self::bookableFrom($payment->created_at)->gt(now())) {
+            return 'within_pull';
+        }
+        $entry = BodaRiderLedgerEntry::where('rider_id', $payment->rider_id)->where('kind', BodaRiderLedgerEntry::ADJUSTMENT)
+            ->where('amount', CommissionPolicy::kes((int) $payment->amount_cents))->where('created_at', '>=', $payment->created_at)
+            ->where('note', '~*', '^\s*fee payment '.(int) $payment->id.'(\D|$)')->orderBy('id')->first();
+        if ($entry === null) {
+            return 'no_adjustment';
+        }
+        $closed = DB::transaction(function () use ($payment, $open, $entry): bool {
+            if (BodaCommissionPayment::whereKey($payment->id)->whereNull('ledger_id')->whereIn('failure', $open)
+                ->update(['status' => BodaCommissionPayment::FAILED, 'failure' => self::DUPLICATE]) === 0) {
+                return false;
+            }
+            AuditLogger::record('boda.fee_prompt.closed_adjusted', [
+                'payment_id' => (int) $payment->id, 'rider_id' => (int) $payment->rider_id, 'amount' => CommissionPolicy::kes((int) $payment->amount_cents),
+                'was' => $payment->failure, 'ledger_entry_id' => (int) $entry->id,
+            ], subject: ['type' => 'boda_commission_payment', 'id' => (string) $payment->id], brand: (string) $payment->brand);
+
+            return true;
+        });
+        if (! $closed) {
+            return 'not_open';
+        }
+        Log::info('boda commission: prompt closed, credited by a ledger adjustment', ['payment_id' => $id]);
         $this->announce($payment->refresh());
 
         return $payment;

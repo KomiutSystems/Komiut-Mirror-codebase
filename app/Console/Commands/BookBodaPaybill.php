@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Models\Boda\BodaRider;
+use App\Models\RefusedCallback;
 use App\Services\Boda\CommissionPayments;
+use App\Services\Boda\CommissionPolicy;
 use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
 
@@ -62,15 +64,17 @@ class BookBodaPaybill extends Command
                 'already_kept' => 'already_kept: Safaricom\'s copy is held, use boda:match-paybill.',
                 'in_log' => 'in_log: Safaricom delivered its C2B body (mpesa_logs): boda:ingest-paybill --from-log, then boda:match-paybill if kept.',
                 'in_pull_log' => 'in_pull_log: Pull returned it and recording it failed (see the error log): fix that, then boda:ingest-paybill within 48h.',
-                'refused_callback' => 'refused_callback: Safaricom posted it and the address check refused it (refused_callbacks '
-                    .implode(', ', $payments->refusedCallbackIds()).'): payments:replay-refused once the sender is confirmed.',
+                'refused_callback' => 'refused_callback: a post naming it on a live boda URL was refused for its address (refused_callbacks '
+                    .RefusedCallback::whereKey($payments->refusedCallbackIds())->orderBy('id')->get(['id', 'ip'])->map(fn ($r): string => "{$r->id} from {$r->ip}")->implode(', ')
+                    .'). Never replay it to credit: only once Safaricom confirms that address is theirs, list it and payments:replay-refused (their copy then credits). '
+                    .'Not theirs: the URL secret leaked, rotate it and escalate.',
                 'already_paid' => 'already_paid: a fee payment holds that TransID.',
                 default => $result,
             });
 
             return self::FAILURE;
         }
-        $this->info("payment {$result->id}: {$result->status}");
+        $this->info("payment {$result->id}: {$result->status}, KES ".CommissionPolicy::kes((int) $result->amount_cents));
 
         return self::SUCCESS;
     }

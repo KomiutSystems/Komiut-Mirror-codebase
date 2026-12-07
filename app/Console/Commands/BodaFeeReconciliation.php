@@ -19,7 +19,8 @@ use Illuminate\Support\Facades\Log;
  * (count, KES), for support to tick against the M-Pesa statement, plus what is
  * still open (kept, unrouted, prompts without a final answer, alerts). Every
  * credit support made by hand that day (book-paybill, match-paybill), and every
- * reversal, line by line: TransID, amount, shortcode, rider id, statement time.
+ * reversal, line by line: TransID, amount, shortcode, rider id, statement time;
+ * and every prompt left open (no automated path can settle it), with its KES.
  * Never a phone, name or account. No operator is recorded for artisan runs.
  */
 class BodaFeeReconciliation extends Command
@@ -27,6 +28,9 @@ class BodaFeeReconciliation extends Command
     protected $signature = 'boda:fee-reconciliation {--date= : the Nairobi day (Y-m-d), default yesterday}';
 
     protected $description = 'Daily boda fee totals per shortcode to check against the M-Pesa statement';
+
+    /** Open prompts itemised per brand; the rest are counted. */
+    private const MAX_LINES = 200;
 
     public function handle(PlatformNotifier $notifier): int
     {
@@ -47,16 +51,17 @@ class BodaFeeReconciliation extends Command
         $to = $day->copy()->addDay()->utc();
         $code = "ltrim(coalesce(short_code, ''), '0')";
 
-        // Statement time when Safaricom gave one, else when it settled.
+        // Statement time when Safaricom gave one; a prompt without it, when it was on the phone; else when it settled.
+        $when = "coalesce(paid_at, case when via = 'stk' then created_at end, completed_at)";
         $credited = DB::table('boda_commission_payments')->whereNotNull('ledger_id')
-            ->whereRaw('coalesce(paid_at, completed_at) >= ? and coalesce(paid_at, completed_at) < ?', [$from, $to])
+            ->whereRaw("{$when} >= ? and {$when} < ?", [$from, $to])
             ->selectRaw("brand, {$code} as code, count(*) as n, sum(amount_cents) as cents, sum(case when mpesa_receipt is null then 1 else 0 end) as receiptless")
             ->groupByRaw("brand, {$code}")->orderByRaw("brand, {$code}")->get();
         $kept = DB::table('boda_paybill_confirmations')->whereNull('payment_id')->whereNotNull('reason')->where('reason', '<>', 'dismissed')
             ->selectRaw('brand, reason, count(*) as n')->groupBy('brand', 'reason')->get();
-        $prompts = DB::table('boda_commission_payments')->where('via', 'stk')->whereNull('ledger_id')
-            ->whereIn('failure', ['unconfirmed', 'unanswered', 'unverified_receipt'])
-            ->selectRaw('brand, failure, count(*) as n')->groupBy('brand', 'failure')->get();
+        // Every prompt no automated path settled, line by line until support settles or closes it.
+        $prompts = BodaCommissionPayment::where('via', 'stk')->whereNull('ledger_id')
+            ->whereIn('failure', ['unconfirmed', 'unanswered', 'unverified_receipt'])->orderBy('id')->get();
         $alerts = DB::table('platform_notifications')->whereNull('resolved_at')
             ->where(fn ($q) => $q->where('event', 'like', 'boda.payment.%')->orWhere('event', 'like', 'boda.paybill.%'))
             ->selectRaw('brand, count(*) as n')->groupBy('brand')->pluck('n', 'brand');
@@ -72,12 +77,18 @@ class BodaFeeReconciliation extends Command
             ]])->all();
             $keptBy = $kept->where('brand', $brand)->where('reason', '<>', 'unrouted')->pluck('n', 'reason')->map(fn ($n): int => (int) $n)->all();
             $unrouted = (int) $kept->where('brand', $brand)->where('reason', 'unrouted')->sum('n');
-            $open = $prompts->where('brand', $brand)->pluck('n', 'failure')->map(fn ($n): int => (int) $n)->all();
+            $openPrompts = $prompts->where('brand', $brand);
+            $open = $openPrompts->countBy('failure')->sortKeys()->all();
+            $openLines = $openPrompts->take(self::MAX_LINES)->map(fn (BodaCommissionPayment $p): array => [
+                'payment_id' => (int) $p->id, 'kes' => CommissionPolicy::kes((int) $p->amount_cents), 'short_code' => (string) $p->short_code,
+                'rider_id' => (int) $p->rider_id, 'failure' => (string) $p->failure, 'receipt' => $p->mpesa_receipt,
+                'created_at' => $p->created_at->copy()->setTimezone('Africa/Nairobi')->format('Y-m-d H:i:s'),
+            ])->values()->all();
             $openAlerts = (int) ($alerts[$brand] ?? 0);
             $manualLines = $manual->where('brand', $brand)->map(fn (BodaCommissionPayment $p): array => self::creditLine($p) + ['by' => (string) ($p->manual ?? 'book')])->values()->all();
             $reversedLines = $reversed->where('brand', $brand)->map(fn (BodaCommissionPayment $p): array => self::creditLine($p))->values()->all();
             $data = ['date' => $date, 'credited' => $codes, 'kept' => $keptBy, 'unrouted' => $unrouted, 'kept_unknown_url' => $unknownUrl,
-                'open_prompts' => $open, 'open_alerts' => $openAlerts, 'manual' => $manualLines, 'reversed' => $reversedLines];
+                'open_prompts' => $open, 'open_prompt_lines' => $openLines, 'open_alerts' => $openAlerts, 'manual' => $manualLines, 'reversed' => $reversedLines];
             $pending = array_sum($keptBy) + $unrouted + $unknownUrl + array_sum($open) + $openAlerts + count($manualLines);
 
             $lines = $codes === [] ? 'nothing credited' : implode('; ', array_map(
@@ -95,6 +106,13 @@ class BodaFeeReconciliation extends Command
             }
             foreach ($reversedLines as $l) {
                 $this->line("  reversed: {$l['trans_id']} KES {$l['kes']} rider {$l['rider_id']} (payment {$l['payment_id']})");
+            }
+            foreach ($openLines as $l) {
+                $this->line("  open prompt: payment {$l['payment_id']} KES {$l['kes']} on {$l['short_code']} rider {$l['rider_id']} {$l['failure']}"
+                    .($l['receipt'] !== null ? " {$l['receipt']}" : '')." since {$l['created_at']}");
+            }
+            if ($openPrompts->count() > self::MAX_LINES) {
+                $this->line('  open prompts not listed: '.($openPrompts->count() - self::MAX_LINES));
             }
             try {
                 $notifier->dispatch(new PlatformEvent(

@@ -6,6 +6,7 @@ namespace App\Console\Commands;
 
 use App\Models\Boda\BodaRider;
 use App\Services\Boda\CommissionPayments;
+use App\Services\Boda\CommissionPolicy;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
@@ -31,14 +32,16 @@ class MatchBodaPaybill extends Command
             (bool) $this->option('statement-checked'));
         if (is_string($result)) {
             $this->error(match ($result) {
-                'statement_unchecked' => 'statement_unchecked: neither its URL nor its shortcode proves the money reached us. Find it on the M-Pesa statement, then pass --statement-checked.',
+                'statement_unchecked' => 'statement_unchecked: neither its URL nor its shortcode proves the money reached us. Find it on the M-Pesa statement at KES '
+                    .CommissionPolicy::kes((int) DB::table('boda_paybill_confirmations')->where('trans_id', strtoupper(trim((string) $this->argument('trans_id'))))->value('amount_cents'))
+                    .' (as kept; another amount there: do not match), then pass --statement-checked.',
                 'prompt_receipt_unknown' => CommissionPayments::blockedMessage($payments->blocking()),
                 default => $result,
             });
 
             return self::FAILURE;
         }
-        $this->info("payment {$result->id}: {$result->status}");
+        $this->info("payment {$result->id}: {$result->status}, KES ".CommissionPolicy::kes((int) $result->amount_cents).' (check it against the statement)');
 
         return self::SUCCESS;
     }

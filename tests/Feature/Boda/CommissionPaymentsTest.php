@@ -521,7 +521,10 @@ final class CommissionPaymentsTest extends QueueTestCase
         $alert = PlatformAlert::where('event', 'boda.payment.unconfirmed')->sole();
         $this->assertSame('boda.payment.unconfirmed:'.$p->id, $alert->dedupe_key);
         $this->assertStringContainsString('KP'.$p->id, (string) $alert->summary);
-        $this->assertStringContainsString('boda:settle-payment '.$p->id.' --unpaid --statement-checked.', (string) $alert->summary);
+        // Past 48h only the statement says: the summary (cut at 300) carries every step.
+        $this->assertStringContainsString("super ledger adjustment 'fee payment {$p->id} <TransID>', then settle-payment {$p->id} --adjusted --statement-checked. Not paid: --unpaid --statement-checked.",
+            (string) $alert->summary);
+        $this->assertLessThan(300, mb_strlen((string) $alert->summary));
         $this->assertStringNotContainsString('254712', json_encode($alert->toArray()));
 
         // A callback can't name its checkout; its own C2B still lands it.
@@ -868,7 +871,8 @@ final class CommissionPaymentsTest extends QueueTestCase
 
         // The one on the unknown URL was paid to this brand's shortcode: support can attach it, statement checked.
         $this->owe($rider, 150);
-        $this->artisan('boda:match-paybill', ['trans_id' => 'TL7PAYBILL1', 'rider' => $rider->id])->expectsOutputToContain('statement_unchecked')->assertFailed();
+        $this->artisan('boda:match-paybill', ['trans_id' => 'TL7PAYBILL1', 'rider' => $rider->id])
+            ->expectsOutputToContain('Find it on the M-Pesa statement at KES 150 (as kept; another amount there: do not match)')->assertFailed();
         $this->artisan('boda:match-paybill', ['trans_id' => 'TL7PAYBILL1', 'rider' => $rider->id, '--statement-checked' => true])->assertSuccessful();
         $this->assertSame('testing', BodaCommissionPayment::where('mpesa_receipt', 'TL7PAYBILL1')->value('brand'));
         $this->assertSame(2, BodaRiderLedgerEntry::where('kind', 'commission_payment')->count());
@@ -2319,7 +2323,7 @@ final class CommissionPaymentsTest extends QueueTestCase
         config(['boda.commission_payments.brands.testing.short_code' => '4999999']);
         $this->travel(20)->minutes();
         $this->artisan('boda:settle-commission-payments')->assertSuccessful();
-        $this->assertStringContainsString('Pull does not cover shortcode 4123456', (string) PlatformAlert::where('dedupe_key', 'boda.payment.unconfirmed:'.$r->id)->value('summary'));
+        $this->assertStringContainsString('Pull does not cover 4123456', (string) PlatformAlert::where('dedupe_key', 'boda.payment.unconfirmed:'.$r->id)->value('summary'));
 
         config(['boda.commission_payments.brands.testing.short_code' => '4123456']);
         $p = BodaCommissionPayment::findOrFail($this->pay($rider, 60)->assertStatus(202)->json('payment.id'));
@@ -2329,7 +2333,7 @@ final class CommissionPaymentsTest extends QueueTestCase
         $this->travel(20)->minutes();
         $this->artisan('boda:settle-commission-payments')->assertSuccessful();
         $this->assertSame(['timed_out', 'unconfirmed'], [$p->refresh()->status, $p->failure]);
-        $this->assertStringContainsString('The hourly Pull finds it', (string) PlatformAlert::where('dedupe_key', 'boda.payment.unconfirmed:'.$p->id)->value('summary'));
+        $this->assertStringContainsString('Pull finds it if paid (48h)', (string) PlatformAlert::where('dedupe_key', 'boda.payment.unconfirmed:'.$p->id)->value('summary'));
 
         CommissionPayments::recordPullRegistration('testing', '4999999');
         CommissionPayments::recordPullRegistration('testing', '600001');
@@ -2680,7 +2684,7 @@ final class CommissionPaymentsTest extends QueueTestCase
         MpesaLog::create(['trans_id' => 'TLLOGGED', 'log' => '{}', 'ip_address' => 'boda-c2b:testing']);
         MpesaLog::create(['trans_id' => 'TLPULLED', 'log' => '{}', 'ip_address' => 'boda-pull:testing']);
         $refused = (int) DB::table('refused_callbacks')->insertGetId(['source' => 'safaricom', 'ip' => '10.9.9.9', 'method' => 'POST', 'path' => 'api/boda/commission/c2b/'.self::C2B_SECRET.'/confirmation',
-            'body' => json_encode(['TransID' => 'TLREFUSED', 'TransAmount' => '50']), 'created_at' => now(), 'updated_at' => now()]);
+            'body' => json_encode(['TransID' => 'TLREFUSED', 'TransAmount' => '50', 'BusinessShortCode' => '4123456']), 'created_at' => now(), 'updated_at' => now()]);
         DB::table('refused_callbacks')->insert(['source' => 'safaricom', 'ip' => '10.9.9.9', 'method' => 'POST', 'path' => 'api/boda/commission/c2b/'.self::C2B_SECRET.'/confirmation',
             'body' => json_encode(['TransID' => 'TLREFUSEDX', 'BillRefNumber' => 'TLNOTANID1']), 'created_at' => now(), 'updated_at' => now()]);
         $this->queryCode = null;
@@ -2688,7 +2692,7 @@ final class CommissionPaymentsTest extends QueueTestCase
         $this->daraja($held, '0', 'TLHELD');
         $book('TLLOGGED', $old)->expectsOutputToContain('in_log')->assertFailed();
         $book('TLPULLED', $old)->expectsOutputToContain('in_pull_log')->assertFailed();
-        $book('TLREFUSED', $old)->expectsOutputToContain("refused_callback: Safaricom posted it and the address check refused it (refused_callbacks {$refused})")->assertFailed();
+        $book('TLREFUSED', $old)->expectsOutputToContain("refused for its address (refused_callbacks {$refused} from 10.9.9.9). Never replay it to credit")->assertFailed();
         $book('TLHELD', $old)->expectsOutputToContain('already_paid')->assertFailed();
         $this->assertSame(0, DB::table('boda_paybill_confirmations')->count());
         $this->assertSame(0, BodaRiderLedgerEntry::where('kind', 'commission_payment')->count());
@@ -3569,5 +3573,205 @@ final class CommissionPaymentsTest extends QueueTestCase
         $this->assertSame('2026-12-06 06:50:00', (string) $state()->pulled_to);
         CommissionPayments::recordPullRegistration('testing', '4123456');
         $this->assertSame(['2026-12-06 06:50:00', '2026-12-06 11:00:00'], [(string) $state()->gap_from, (string) $state()->gap_to]);
+    }
+
+    #[Test]
+    public function only_a_refused_post_a_replay_would_deliver_as_safaricoms_copy_stops_a_booking_and_the_amount_is_the_statements(): void
+    {
+        $this->c2bOnPromptShortcode();
+        $rider = $this->makeRider();
+        $this->owe($rider, 900);
+        $q = BodaCommissionPayment::findOrFail($this->pay($rider, 70)->assertStatus(202)->json('payment.id'));
+        $this->daraja($q, '0', 'TLHELDQ');
+        $this->queryCode = null;
+        $p = BodaCommissionPayment::findOrFail($this->pay($rider, 60)->assertStatus(202)->json('payment.id'));
+        $stk = fn (string $receipt, ?string $checkout = null, int $code = 0): array => ['Body' => ['stkCallback' => ['MerchantRequestID' => 'm',
+            'CheckoutRequestID' => $checkout ?? $p->rail_reference, 'ResultCode' => $code, 'ResultDesc' => 'x',
+            'CallbackMetadata' => ['Item' => [['Name' => 'Amount', 'Value' => 60], ['Name' => 'MpesaReceiptNumber', 'Value' => $receipt]]]]]];
+        $c2bBody = fn (string $id, array $over = []): array => $over + ['TransactionType' => 'Pay Bill', 'TransID' => $id, 'TransTime' => '20261206101500',
+            'TransAmount' => '5000', 'BusinessShortCode' => '4123456', 'BillRefNumber' => 'BR'.$rider->id];
+        // Anyone, from any address, through the real middleware: a guessed secret or nonce is kept as refused, and proves nothing.
+        config(['services.safaricom.source_ips' => ['196.201.214.200']]);
+        $from = $this->withServerVariables(['REMOTE_ADDR' => '10.6.6.6']);
+        $from->postJson('/api/boda/commission/c2b/'.str_repeat('g', 40).'/confirmation', $c2bBody('TLGUESSED'))->assertForbidden();
+        $from->postJson('/api/boda/commission/payments/'.str_repeat('ab', 32).'/callback', $stk('TLNONCE'))->assertForbidden();
+        $from->postJson('/api/boda/commission/c2b/'.self::C2B_SECRET.'/validation', $c2bBody('TLVALIDATION'))->assertForbidden();
+        $this->assertSame(3, DB::table('refused_callbacks')->count());
+        $row = fn (string $path, array $body, array $over = []) => DB::table('refused_callbacks')->insertGetId($over + ['source' => 'safaricom', 'ip' => '10.6.6.6',
+            'method' => 'POST', 'path' => $path, 'body' => json_encode($body), 'created_at' => now(), 'updated_at' => now()]);
+        $c2bPath = '/api/boda/commission/c2b/'.self::C2B_SECRET.'/confirmation';
+        $row($c2bPath, $c2bBody('TLREPLAYED'), ['replayed_at' => now(), 'replay_note' => 'accepted']);
+        $row($c2bPath, $c2bBody('TLFOREIGN', ['BusinessShortCode' => '174379']));
+        $row($c2bPath, $c2bBody('TLNAMEDONLY', ['TransID' => 'TLOTHER1', 'BillRefNumber' => 'TLNAMEDONLY']));
+        $row($c2bPath.'?x=1', $c2bBody('TLQUERY'));
+        $row($c2bPath, $c2bBody('TLNOAMOUNT', ['TransAmount' => '0']));
+        $nonce = '/api/boda/commission/payments/'.$p->callback_nonce.'/callback';
+        $row($nonce, $stk('TLCHECKOUT', 'ws_CO_other'));
+        $row($nonce, $stk('TLFAILEDCB', null, 1032));
+        $row('/api/boda/commission/payments/'.$q->callback_nonce.'/callback', $stk('TLHELDQ', $q->rail_reference));
+        // Deliverable: Safaricom's copy on our secret for our shortcode, or on a real prompt's nonce and checkout.
+        $realC2b = $row($c2bPath, $c2bBody('TLREALC2B'));
+        $realStk = $row(ltrim($nonce, '/'), $stk('TLREALSTK'));
+
+        $this->travel(3)->days();
+        $book = fn (string $id) => $this->artisan('boda:book-paybill', ['brand' => 'testing', 'trans_id' => $id, 'amount' => '50', 'short_code' => '4123456',
+            'account' => 'BR'.$rider->id, 'paid_at' => now()->subDays(3)->setTimezone('Africa/Nairobi')->format('Y-m-d H:i:s'), '--statement-checked' => true]);
+        $book('TLREALC2B')->expectsOutputToContain("refused_callbacks {$realC2b} from 10.6.6.6). Never replay it to credit: only once Safaricom confirms")->assertFailed();
+        $book('TLREALSTK')->expectsOutputToContain("refused_callbacks {$realStk} from 10.6.6.6")->assertFailed();
+        // The prompt already holds it: delivered, so the receipt says so, not the refused row.
+        $book('TLHELDQ')->expectsOutputToContain('already_paid')->assertFailed();
+        $ids = ['TLGUESSED', 'TLNONCE', 'TLVALIDATION', 'TLREPLAYED', 'TLFOREIGN', 'TLNAMEDONLY', 'TLQUERY', 'TLNOAMOUNT', 'TLCHECKOUT', 'TLFAILEDCB'];
+        foreach ($ids as $id) {
+            $book($id)->expectsOutputToContain('completed, KES 50')->assertSuccessful();
+        }
+        // Each at the statement's amount as typed, never the 5000 a post claimed.
+        $this->assertSame(array_fill(0, count($ids), 5000), BodaCommissionPayment::whereIn('mpesa_receipt', $ids)->pluck('amount_cents')->all());
+        $this->assertSame(count($ids) + 1, $this->credits());
+    }
+
+    #[Test]
+    public function support_adopting_a_receipt_for_a_prompt_credited_without_one_keeps_its_day_and_is_alerted(): void
+    {
+        $this->c2bOnPromptShortcode();
+        $rider = $this->makeRider();
+        $svc = app(CommissionPayments::class);
+        $this->at('2026-12-01 10:00');
+        $p = BodaCommissionPayment::create(['brand' => 'testing', 'rider_id' => $rider->id, 'amount_cents' => 5000, 'phone' => '254712345678',
+            'via' => 'stk', 'status' => 'timed_out', 'short_code' => '4123456', 'rail_reference' => 'ws_CO_1',
+            'callback_nonce' => str_repeat('a', 64), 'idempotency_key' => 'k1']);
+        // Callback lost, stkQuery 0: credited without a receipt; its own transaction is never seen.
+        $this->assertTrue($svc->settle($p, null, null, 'stk_recovery'));
+        $completed = $p->refresh()->completed_at->toIso8601String();
+        // Days later the rider pays KP<p> again by Paybill: kept, and support matches it.
+        $this->at('2026-12-05 12:00');
+        $this->c2b(['TransID' => 'TLSECOND', 'TransAmount' => '50.00', 'BusinessShortCode' => '4123456', 'BillRefNumber' => 'KP'.$p->id, 'TransTime' => '20261205120000']);
+        $this->artisan('boda:match-paybill', ['trans_id' => 'TLSECOND', 'rider' => $rider->id])->assertSuccessful();
+
+        $p->refresh();
+        $this->assertSame(['TLSECOND', null, $completed, 1], [$p->mpesa_receipt, $p->paid_at, $p->completed_at->toIso8601String(), $this->credits()]);
+        $alert = PlatformAlert::where('event', 'boda.payment.receipt_adopted')->sole();
+        $this->assertSame(['high', 'boda.payment.receipt_adopted:'.$p->id, 'TLSECOND'], [$alert->severity, $alert->dedupe_key, $alert->data['trans_id']]);
+        $this->assertStringContainsString('TLSECOND matched as its receipt', (string) $alert->summary);
+        $this->assertStringContainsString("super ledger adjustment, note 'fee payment {$p->id} <TransID>'.", (string) $alert->summary);
+        // Still counted on the day it was on the phone, and the alert stays open in every report until resolved.
+        $this->artisan('boda:fee-reconciliation', ['--date' => '2026-12-01'])->assertSuccessful();
+        $report = PlatformAlert::where('dedupe_key', 'boda.fee_reconciliation:testing:2026-12-01')->sole();
+        $this->assertSame(['4123456' => ['count' => 1, 'kes' => 50, 'without_receipt' => 0]], $report->data['credited']);
+        $this->assertSame(PlatformAlert::where('brand', 'testing')->whereNull('resolved_at')->where('event', 'like', 'boda.payment.%')->count()
+            + PlatformAlert::where('brand', 'testing')->whereNull('resolved_at')->where('event', 'like', 'boda.paybill.%')->count(), $report->data['open_alerts']);
+        $this->assertGreaterThanOrEqual(1, $report->data['open_alerts']);
+    }
+
+    #[Test]
+    public function a_support_match_whose_settle_failed_is_still_marked_manual_when_recovery_credits_it(): void
+    {
+        $this->at('2026-12-06 10:20');
+        $this->paybillOn();
+        $rider = $this->makeRider();
+        $this->owe($rider, 50);
+        $this->c2b(['BillRefNumber' => 'KDA 123X', 'TransID' => 'TL7TYPO', 'TransAmount' => '50']);
+        $this->assertSame([null, 'no_rider'], $this->kept('TL7TYPO'));
+        // A lock timeout or DB error between the link and the credit.
+        DB::unprepared(<<<'SQL'
+            create or replace function fail_fee_credit() returns trigger language plpgsql as $$
+            begin
+              if current_setting('test.fail_credit', true) = 'on' and new.kind = 'commission_payment' then raise exception 'settle fails'; end if;
+              return new;
+            end $$;
+            create trigger fail_fee_credit before insert on boda_rider_ledger for each row execute function fail_fee_credit();
+        SQL);
+        DB::statement("select set_config('test.fail_credit', 'on', false)");
+        try {
+            app(CommissionPayments::class)->matchPaybill('TL7TYPO', $rider);
+            $this->fail('settle should have thrown');
+        } catch (QueryException) {
+        }
+        DB::statement("select set_config('test.fail_credit', 'off', false)");
+        $id = (int) DB::table('boda_paybill_confirmations')->where('trans_id', 'TL7TYPO')->value('payment_id');
+        $this->assertNull(BodaCommissionPayment::findOrFail($id)->ledger_id);
+
+        $this->at('2026-12-06 10:23');
+        app(CommissionPayments::class)->recover();
+        $payment = BodaCommissionPayment::findOrFail($id);
+        $this->assertSame(['completed', 'match'], [$payment->status, $payment->manual]);
+        $this->artisan('boda:fee-reconciliation', ['--date' => '2026-12-06'])
+            ->expectsOutputToContain("by support: TL7TYPO KES 50 on 600000 rider {$rider->id}")->assertSuccessful();
+        $this->artisan('boda:reverse-fee-credit', ['payment' => $id, '--reason' => 'wrong rider'])->assertSuccessful();
+    }
+
+    #[Test]
+    public function a_prompt_credited_without_safaricoms_time_counts_on_the_day_it_was_on_the_phone(): void
+    {
+        $this->c2bOnPromptShortcode();
+        $rider = $this->makeRider();
+        $this->at('2026-12-01 23:58');
+        $p = BodaCommissionPayment::create(['brand' => 'testing', 'rider_id' => $rider->id, 'amount_cents' => 5000, 'phone' => '254712345678',
+            'via' => 'stk', 'status' => 'timed_out', 'short_code' => '4123456', 'rail_reference' => 'ws_CO_1',
+            'callback_nonce' => str_repeat('a', 64), 'idempotency_key' => 'k1']);
+        // Callback lost; recovery settles it on stkQuery after midnight, with no time from Safaricom.
+        $this->at('2026-12-02 00:01');
+        $this->assertTrue(app(CommissionPayments::class)->settle($p, null, null, 'stk_recovery'));
+        $this->assertNull($p->refresh()->paid_at);
+        // A hand payment settled late keeps its own statement time.
+        $this->c2b(['TransID' => 'TLBR', 'TransAmount' => '30', 'BusinessShortCode' => '4123456', 'BillRefNumber' => 'BR'.$rider->id, 'TransTime' => '20261202000500']);
+
+        $this->at('2026-12-03 08:15');
+        foreach (['2026-12-01' => ['count' => 1, 'kes' => 50, 'without_receipt' => 1], '2026-12-02' => ['count' => 1, 'kes' => 30, 'without_receipt' => 0]] as $day => $want) {
+            $this->artisan('boda:fee-reconciliation', ['--date' => $day])->assertSuccessful();
+            $this->assertSame(['4123456' => $want], PlatformAlert::where('dedupe_key', "boda.fee_reconciliation:testing:{$day}")->sole()->data['credited'], $day);
+        }
+    }
+
+    #[Test]
+    public function a_prompt_paid_but_missed_past_48h_is_listed_open_until_credited_by_the_ledger_adjustment_and_closed(): void
+    {
+        $rider = $this->makeRider();
+        $this->owe($rider, 100);
+        $this->queryCode = null;
+        $p = BodaCommissionPayment::findOrFail($this->pay($rider, 60)->assertStatus(202)->json('payment.id'));
+        $this->daraja($p, '0', 'TLUV1');
+        $this->travel(49)->hours();
+        $this->artisan('boda:settle-commission-payments')->assertSuccessful();
+        $this->assertSame('unverified_receipt', $p->refresh()->failure);
+        $alert = PlatformAlert::where('event', 'boda.payment.unverified_receipt')->sole();
+        $from = CommissionPayments::bookableFrom($p->created_at)->setTimezone('Africa/Nairobi')->format('m-d H:i');
+        $this->assertStringContainsString("Paid, none credited after {$from}: super ledger adjustment 'fee payment {$p->id} TLUV1', then settle-payment {$p->id} --adjusted --statement-checked.",
+            (string) $alert->summary);
+        $this->assertLessThan(300, mb_strlen((string) $alert->summary));
+
+        // Listed open, with its KES, every day until settled or closed.
+        $line = "open prompt: payment {$p->id} KES 60 on 4123456 rider {$rider->id} unverified_receipt TLUV1 since ".$p->created_at->copy()->setTimezone('Africa/Nairobi')->format('Y-m-d H:i:s');
+        $this->artisan('boda:fee-reconciliation')->expectsOutputToContain($line)->assertSuccessful();
+        $this->assertSame([['payment_id' => (int) $p->id, 'kes' => 60, 'short_code' => '4123456', 'rider_id' => (int) $rider->id, 'failure' => 'unverified_receipt',
+            'receipt' => 'TLUV1', 'created_at' => $p->created_at->copy()->setTimezone('Africa/Nairobi')->format('Y-m-d H:i:s')]],
+            PlatformAlert::where('event', 'boda.fee_reconciliation')->where('brand', 'testing')->sole()->data['open_prompt_lines']);
+
+        // Closing needs the adjustment, of its amount, naming it; and never before Pull's 48h (+slack) is over.
+        $adjusted = fn () => $this->artisan('boda:settle-payment', ['id' => $p->id, '--adjusted' => true, '--statement-checked' => true]);
+        $this->artisan('boda:settle-payment', ['id' => $p->id, '--adjusted' => true])->assertExitCode(2);
+        $adjusted()->expectsOutputToContain('no_adjustment')->assertFailed();
+        $ledger = app(RiderLedger::class);
+        $ledger->recordAdjustment((int) $rider->id, 60, 'fee payment '.($p->id + 1).' TLUV1');
+        $ledger->recordAdjustment((int) $rider->id, 50, 'fee payment '.$p->id.' TLUV1');
+        $ledger->recordAdjustment((int) $rider->id, 60, 'fee payment '.$p->id.'0 TLUV1');
+        $adjusted()->expectsOutputToContain('no_adjustment')->assertFailed();
+        $ledger->recordAdjustment((int) $rider->id, 60, 'Fee payment '.$p->id.' TLUV1 on the statement');
+        $this->travelTo(CommissionPayments::bookableFrom($p->created_at)->subMinute());
+        $adjusted()->expectsOutputToContain('within_pull')->assertFailed();
+        $this->travel(2)->minutes();
+        $adjusted()->assertSuccessful();
+        $this->assertSame(['failed', 'duplicate', null], [$p->refresh()->status, $p->failure, $p->ledger_id]);
+        $this->assertSame('unverified_receipt', json_decode((string) DB::table('audit_logs')->where('action', 'boda.fee_prompt.closed_adjusted')->sole()->data, true)['was']);
+
+        // Daraja answering 0 later never credits it again: not asked by recovery, refused by support's ask.
+        $this->queryCode = '0';
+        $asked = $this->queries;
+        $this->travel(2)->hours();
+        $this->artisan('boda:settle-commission-payments')->assertSuccessful();
+        $this->assertSame($asked, $this->queries);
+        $this->artisan('boda:settle-payment', ['id' => $p->id])->expectsOutputToContain('duplicate')->assertFailed();
+        $this->assertSame(0, $this->credits());
+        $adjusted()->expectsOutputToContain('not_open')->assertFailed();
+        $this->artisan('boda:fee-reconciliation', ['--date' => now('Africa/Nairobi')->format('Y-m-d')])->doesntExpectOutputToContain('open prompt:')->assertSuccessful();
     }
 }
