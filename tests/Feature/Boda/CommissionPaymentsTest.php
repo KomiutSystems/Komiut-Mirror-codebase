@@ -3029,6 +3029,7 @@ final class CommissionPaymentsTest extends QueueTestCase
         $unanswered = PlatformAlert::where('event', 'boda.payment.unanswered')->sole();
         $this->assertSame('boda.payment.unanswered:testing', $unanswered->dedupe_key);
         $this->assertSame([(int) $p->id, (int) $q->id], $unanswered->data['payment_ids']);
+        $this->assertStringEndsWith('then settle-payment <id> --adjusted --statement-checked; absent: --unpaid --statement-checked.', (string) $unanswered->summary);
         $this->assertSame(0, PlatformAlert::where('event', 'like', 'boda.payment.%')->where('dedupe_key', 'like', '%:'.$p->id)->count());
 
         // Its own KP<id> confirmation still settles it.
@@ -3660,6 +3661,9 @@ final class CommissionPaymentsTest extends QueueTestCase
         $this->assertSame(PlatformAlert::where('brand', 'testing')->whereNull('resolved_at')->where('event', 'like', 'boda.payment.%')->count()
             + PlatformAlert::where('brand', 'testing')->whereNull('resolved_at')->where('event', 'like', 'boda.paybill.%')->count(), $report->data['open_alerts']);
         $this->assertGreaterThanOrEqual(1, $report->data['open_alerts']);
+        $this->assertSame([['payment_id' => (int) $p->id, 'amount' => 50, 'rider_id' => (int) $rider->id, 'trans_id' => 'TLSECOND']], $report->data['receipts_adopted']);
+        $this->artisan('boda:fee-reconciliation', ['--date' => '2026-12-04'])
+            ->expectsOutputToContain("receipt adopted: payment {$p->id} took TLSECOND (KES 50): a second KP{$p->id} line on the statement was never credited")->assertSuccessful();
     }
 
     #[Test]
@@ -3773,5 +3777,25 @@ final class CommissionPaymentsTest extends QueueTestCase
         $this->assertSame(0, $this->credits());
         $adjusted()->expectsOutputToContain('not_open')->assertFailed();
         $this->artisan('boda:fee-reconciliation', ['--date' => now('Africa/Nairobi')->format('Y-m-d')])->doesntExpectOutputToContain('open prompt:')->assertSuccessful();
+    }
+
+    #[Test]
+    public function the_unanswered_alert_keeps_every_step_inside_the_summary_cut_at_realistic_sizes(): void
+    {
+        $rider = $this->makeRider();
+        DB::statement("select setval('boda_commission_payments_id_seq', 1234567)");
+        $rows = [];
+        foreach (range(1, 400) as $i) {
+            $rows[] = ['brand' => 'testing', 'rider_id' => $rider->id, 'amount_cents' => 5000, 'phone' => '254712345678', 'via' => 'stk', 'status' => 'timed_out',
+                'short_code' => '4123456', 'rail_reference' => 'ws_CO_x'.$i, 'callback_nonce' => hash('sha256', (string) $i), 'idempotency_key' => 'k'.$i,
+                'answered_at' => null, 'checks' => 1, 'next_check_at' => now()->addDays(9), 'created_at' => now()->subHours(49), 'updated_at' => now()];
+        }
+        DB::table('boda_commission_payments')->insert($rows);
+        $this->artisan('boda:settle-commission-payments')->assertSuccessful();
+        $alert = PlatformAlert::where('event', 'boda.payment.unanswered')->sole();
+        $this->assertStringStartsWith('400 testing prompt(s)', (string) $alert->summary);
+        $this->assertStringEndsWith('absent: --unpaid --statement-checked.', (string) $alert->summary);
+        $this->assertLessThan(300, mb_strlen((string) $alert->summary));
+        $this->assertStringContainsString('boda:match-paybill', $alert->data['steps']);
     }
 }

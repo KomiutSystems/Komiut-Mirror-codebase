@@ -66,6 +66,8 @@ class BodaFeeReconciliation extends Command
             ->where(fn ($q) => $q->where('event', 'like', 'boda.payment.%')->orWhere('event', 'like', 'boda.paybill.%'))
             ->selectRaw('brand, count(*) as n')->groupBy('brand')->pluck('n', 'brand');
         $unknownUrl = (int) $kept->where('brand', '')->sum('n');
+        // A receipt support matched onto a prompt credited without one: a second KP<id> line on the statement was never credited.
+        $adopted = DB::table('platform_notifications')->whereNull('resolved_at')->where('event', 'boda.payment.receipt_adopted')->orderBy('id')->get(['brand', 'data']);
         // By the day support made the credit: a booking is always older than 48h.
         $manual = CommissionPayments::manualCredits()->where('completed_at', '>=', $from)->where('completed_at', '<', $to)->orderBy('id')->get();
         $reversed = BodaCommissionPayment::query()->join('boda_rider_ledger as l', 'l.reference', '=', DB::raw("'commission_payment:' || boda_commission_payments.id || ':reversal'"))
@@ -87,8 +89,10 @@ class BodaFeeReconciliation extends Command
             $openAlerts = (int) ($alerts[$brand] ?? 0);
             $manualLines = $manual->where('brand', $brand)->map(fn (BodaCommissionPayment $p): array => self::creditLine($p) + ['by' => (string) ($p->manual ?? 'book')])->values()->all();
             $reversedLines = $reversed->where('brand', $brand)->map(fn (BodaCommissionPayment $p): array => self::creditLine($p))->values()->all();
+            $adoptedLines = $adopted->where('brand', $brand)->map(fn (object $a): array => array_intersect_key((array) json_decode((string) $a->data, true),
+                array_flip(['payment_id', 'trans_id', 'amount', 'rider_id'])))->values()->all();
             $data = ['date' => $date, 'credited' => $codes, 'kept' => $keptBy, 'unrouted' => $unrouted, 'kept_unknown_url' => $unknownUrl,
-                'open_prompts' => $open, 'open_prompt_lines' => $openLines, 'open_alerts' => $openAlerts, 'manual' => $manualLines, 'reversed' => $reversedLines];
+                'open_prompts' => $open, 'open_prompt_lines' => $openLines, 'receipts_adopted' => $adoptedLines, 'open_alerts' => $openAlerts, 'manual' => $manualLines, 'reversed' => $reversedLines];
             $pending = array_sum($keptBy) + $unrouted + $unknownUrl + array_sum($open) + $openAlerts + count($manualLines);
 
             $lines = $codes === [] ? 'nothing credited' : implode('; ', array_map(
@@ -110,6 +114,10 @@ class BodaFeeReconciliation extends Command
             foreach ($openLines as $l) {
                 $this->line("  open prompt: payment {$l['payment_id']} KES {$l['kes']} on {$l['short_code']} rider {$l['rider_id']} {$l['failure']}"
                     .($l['receipt'] !== null ? " {$l['receipt']}" : '')." since {$l['created_at']}");
+            }
+            foreach ($adoptedLines as $l) {
+                $this->line('  receipt adopted: payment '.($l['payment_id'] ?? '?').' took '.($l['trans_id'] ?? '?').' (KES '.($l['amount'] ?? '?')
+                    .'): a second KP'.($l['payment_id'] ?? '?').' line on the statement was never credited');
             }
             if ($openPrompts->count() > self::MAX_LINES) {
                 $this->line('  open prompts not listed: '.($openPrompts->count() - self::MAX_LINES));

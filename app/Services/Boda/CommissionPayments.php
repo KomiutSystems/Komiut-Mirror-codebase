@@ -1645,16 +1645,16 @@ final class CommissionPayments
     {
         $open = BodaCommissionPayment::where('brand', $brand)->where('failure', self::UNANSWERED)->whereNull('ledger_id')
             ->whereIn('status', [BodaCommissionPayment::PENDING, BodaCommissionPayment::TIMED_OUT])->count();
+        $steps = "paid past 48h: super ledger adjustment 'fee payment <id> <TransID>', then settle-payment <id> --adjusted --statement-checked; absent: --unpaid --statement-checked.";
         $this->alert(new PlatformEvent(
             event: 'boda.payment.unanswered',
             severity: 'high',
             class: 'alert',
             title: 'Boda fee prompts never answered',
-            summary: count($ids)." {$brand} prompt(s) with no final stkQuery answer in ".self::lookbackHours()."h ({$open} open, e.g. {$ids[0]}). Each: settle-payment <id> asks; kept: match-paybill; "
-                ."paid past 48h: super ledger adjustment, note 'fee payment <id> <TransID>', then settle-payment <id> --adjusted --statement-checked; absent: --unpaid --statement-checked.",
+            summary: count($ids)." {$brand} prompt(s) with no final stkQuery answer in ".self::lookbackHours()."h ({$open} open, e.g. {$ids[0]}). Each: settle-payment <id> asks; {$steps}",
             brand: $brand,
             subject: ['type' => 'boda_commission_payment', 'id' => 'unanswered'],
-            data: ['payment_ids' => array_slice($ids, 0, 50), 'open' => $open],
+            data: ['payment_ids' => array_slice($ids, 0, 50), 'open' => $open, 'steps' => 'Its KP<id> payment kept: boda:match-paybill; '.$steps],
             dedupeKey: 'boda.payment.unanswered:'.$brand,
             windowMinutes: 1440,
         ));
@@ -1919,7 +1919,8 @@ final class CommissionPayments
             return true;
         });
         if (! $closed) {
-            return 'not_open';
+            // Settled meanwhile (stkQuery): support reverses the adjustment.
+            return $payment->refresh()->isSettled() ? 'settled' : 'not_open';
         }
         Log::info('boda commission: prompt closed, credited by a ledger adjustment', ['payment_id' => $id]);
         $this->announce($payment->refresh());
