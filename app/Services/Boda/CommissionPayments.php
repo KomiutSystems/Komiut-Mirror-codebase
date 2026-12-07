@@ -188,6 +188,22 @@ final class CommissionPayments
         ]], ['brand'], ['short_code', 'url_hash', 'registered_at', 'updated_at']);
     }
 
+    /**
+     * A confirmation Safaricom delivered to the brand's current URL for its Paybill
+     * proves the registration, e.g. one whose answer was lost and is now refused as
+     * "already registered". Only the live URL calls this, never Pull or a replay.
+     *
+     * @param  array<string, mixed>  $fields
+     */
+    public function noteDelivered(string $brand, array $fields): void
+    {
+        $code = $this->paybillShortCode($brand);
+        if ($code !== null && is_scalar($fields['BusinessShortCode'] ?? null) && ltrim(trim((string) $fields['BusinessShortCode']), '0') === ltrim($code, '0')
+            && ! self::paybillRegistered($brand)) {
+            $this->recordRegistration($brand, $code);
+        }
+    }
+
     /** A client on the brand's Paybill for C2B registration and Pull: those need only the app's consumer keys. */
     public function c2bClient(string $brand): ?DarajaClient
     {

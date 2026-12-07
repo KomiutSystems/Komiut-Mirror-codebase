@@ -64,6 +64,7 @@ class BodaCommissionC2bController extends Controller
 
         try {
             $outcome = $this->payments->recordPaybill($brand, $fields);
+            $this->payments->noteDelivered($brand, $fields);
             Log::info('boda paybill: confirmation', ['brand' => $brand, 'trans_id' => self::safeTransId($fields), 'outcome' => $outcome]);
         } catch (\Throwable $e) {
             $this->failed($brand, $fields, $e);

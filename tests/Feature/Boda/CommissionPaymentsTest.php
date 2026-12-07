@@ -1463,6 +1463,23 @@ final class CommissionPaymentsTest extends QueueTestCase
         $this->getJson(self::API.'/me')->assertJsonPath('commission.paybill.business_number', '600002');
     }
 
+    #[Test]
+    public function a_confirmation_delivered_to_the_current_url_proves_its_registration(): void
+    {
+        config(['boda.commission_payments.brands.testing' => ['paybill_short_code' => '600000', 'c2b_secret' => self::C2B_SECRET, 'consumer_key' => 'ck', 'consumer_secret' => 'cs']]);
+        $rider = $this->makeRider();
+        // The answer to a registration was lost; asked again, Safaricom refuses as already registered.
+        Http::fake(['*mpesa/c2b/v2/registerurl*' => Http::response(['errorCode' => '500.003.1001', 'errorMessage' => 'Urls are already registered'])]);
+        $this->artisan('boda:register-paybill', ['brand' => 'testing'])->assertFailed();
+        $this->assertFalse(CommissionPayments::gateOn('testing'));
+
+        // A payment to another shortcode proves nothing; one to the Paybill proves the URL works.
+        $this->c2b(['BillRefNumber' => 'BR'.$rider->id, 'TransID' => 'TL7ELSEWHERE', 'BusinessShortCode' => '174379']);
+        $this->assertFalse(CommissionPayments::gateOn('testing'));
+        $this->c2b(['BillRefNumber' => 'BR'.$rider->id, 'TransID' => 'TL7TEST1', 'TransAmount' => '1']);
+        $this->assertTrue(CommissionPayments::gateOn('testing'));
+    }
+
     /**
      * Everything the app log and the exception reporter saw, exception messages and their chains included.
      *
@@ -1589,6 +1606,8 @@ final class CommissionPaymentsTest extends QueueTestCase
             // Paid by the rider; Safaricom never posted the confirmation.
             $row('TL7LOST', '2026-12-06T09:30:00Z', ' br'.$rider->id, '120'),
             $row('TL7SWEEP', '2026-12-06T09:40:00Z', '', '5000', 'org-to-org-transfer'),
+            // Someone else's payment on a shared shortcode.
+            $row('TL7FOREIGN', '2026-12-06T09:45:00Z', 'INV-4471', '800'),
         ];
         $this->pullAnswers($rows, $level);
 
@@ -1598,7 +1617,7 @@ final class CommissionPaymentsTest extends QueueTestCase
         $this->assertSame('2026-12-06T06:30:00+00:00', $p->paid_at->utc()->toIso8601String());
         $this->assertSame(['total' => 0.0, 'oldest_date' => null], app(RiderLedger::class)->owed($rider->id));
         $this->assertSame([$p->id, null], $this->kept('TL7LOST'));
-        $this->assertNull(DB::table('boda_paybill_confirmations')->where('trans_id', 'TL7SWEEP')->first());
+        $this->assertSame(0, DB::table('boda_paybill_confirmations')->whereIn('trans_id', ['TL7SWEEP', 'TL7FOREIGN'])->count());
         $this->assertTrue(PlatformAlert::where('event', 'boda.paybill.pulled')->exists());
         $this->assertSame('boda-pull:testing', DB::table('mpesa_logs')->where('trans_id', 'TL7LOST')->value('ip_address'));
 

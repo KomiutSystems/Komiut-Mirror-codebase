@@ -197,7 +197,7 @@ final class PaybillPull
     }
 
     /**
-     * Customer payments only, the importer's rule: settlement sweeps and transfers are not fees.
+     * Customer payments to a BR/KP account only; the importer's type rule keeps sweeps and transfers out.
      *
      * @param  list<mixed>  $rows
      * @return array<string, array<string, mixed>> trans_id => lower-cased row
@@ -209,7 +209,10 @@ final class PaybillPull
             $row = array_change_key_case((array) $raw, CASE_LOWER);
             $type = strtolower((string) ($row['transactiontype'] ?? ''));
             $id = strtoupper(trim((string) ($row['transactionid'] ?? '')));
-            if ((float) ($row['amount'] ?? 0) <= 0 || ($type !== '' && ! str_contains($type, 'c2b')) || preg_match('/^[A-Z0-9]{1,32}$/', $id) !== 1) {
+            $ref = (string) ($row['billreference'] ?? '');
+            // Only BR/KP accounts: a shortcode shared with other collections must not flood support with their payments.
+            if ((float) ($row['amount'] ?? 0) <= 0 || ($type !== '' && ! str_contains($type, 'c2b')) || preg_match('/^[A-Z0-9]{1,32}$/', $id) !== 1
+                || (CommissionPayments::riderIdFromAccount($ref) === null && CommissionPayments::paymentIdFromAccount($ref) === null)) {
                 continue;
             }
             $out[$id] = $row;
