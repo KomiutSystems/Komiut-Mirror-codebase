@@ -81,9 +81,14 @@ final class RoutingStateRedisTest extends QueueTestCase
         $this->assertSame($value, json_decode(Redis::connection('boda')->get('routing:route:test'), true, 512, JSON_THROW_ON_ERROR));
         $this->assertNull($raw->command('boda_fast', 'GET', 'prod-prefix:routing:route:test'));
         $this->assertGreaterThan(590, $raw->command('boda_fast', 'TTL', 'routing:route:test'));
-        $this->assertFalse($state->cacheRouteIfAbsent('routing:route:test', ['source' => 'estimate'], 120));
-        $this->assertSame($value, $state->cachedRoute('routing:route:test'));
-        $this->assertTrue($state->cacheRouteIfAbsent('routing:route:absent', ['source' => 'estimate'], 120));
+        [$read, $json] = $state->routeEntry('routing:route:test');
+        $this->assertSame($value, $read);
+        $this->assertSame($value, $state->putRoute('routing:route:test', ['source' => 'estimate'], 120, null));
+        $this->assertSame($value, $state->putRoute('routing:route:test', ['source' => 'estimate'], 120, '{"other":1}'));
+        $this->assertNull($state->putRoute('routing:route:test', ['source' => 'estimate'], 120, $json));
+        $this->assertSame(['source' => 'estimate'], $state->cachedRoute('routing:route:test'));
+        $this->assertLessThanOrEqual(120, $raw->command('boda_fast', 'TTL', 'routing:route:test'));
+        $this->assertNull($state->putRoute('routing:route:absent', ['source' => 'estimate'], 120, null));
         $this->assertSame(['source' => 'estimate'], $state->cachedRoute('routing:route:absent'));
         $state->touchRoute('routing:route:absent', 50);
         $this->assertLessThanOrEqual(50, $raw->command('boda_fast', 'TTL', 'routing:route:absent'));

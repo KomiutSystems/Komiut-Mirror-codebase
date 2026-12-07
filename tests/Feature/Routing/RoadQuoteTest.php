@@ -77,7 +77,7 @@ final class RoadQuoteTest extends QueueTestCase
     public function outside_the_area_the_router_is_not_asked_and_the_fare_is_the_straight_line(): void
     {
         $this->fakeOsrmRoute();
-        $over = ['dropoff_latitude' => -1.60, 'dropoff_longitude' => 36.90];
+        $over = ['dropoff_latitude' => 0.3476, 'dropoff_longitude' => 32.5825];   // Kampala
 
         $this->quote($over)->assertJsonPath('route', null)->assertJsonPath('distance_km', $this->straightKm($over));
         Http::assertNothingSent();
@@ -265,6 +265,59 @@ final class RoadQuoteTest extends QueueTestCase
         $this->assertTrue($r->ok, json_encode($r->body));
         $this->assertSame(5.1, (float) $r->ride->distance_km);
         Http::assertSentCount(2);
+    }
+
+    #[Test]
+    public function an_hour_old_road_is_kept_when_its_re_read_hits_an_outage(): void
+    {
+        $this->fakeOsrm(['*/route/v1/driving/*' => Http::sequence()->push($this->osrmRouteBody(4.56789, 9876, 5))->whenEmpty(Http::response([], 503))]);
+        $this->riderNearPickup(0.4);
+        $this->quote()->assertJsonPath('distance_km', 4.6);
+        for ($i = 0; $i < 8; $i++) {
+            $this->travel(500)->seconds();
+            $this->quote()->assertJsonPath('distance_km', 4.6)->assertJsonPath('route.distance_m', 4568);
+        }
+        $fare = (float) $this->quote()->json('fare');
+        $this->onlineNearPickup(BodaRider::firstOrFail(), 0.4);
+
+        $r = $this->boda()->request($this->makePassenger(), $this->trip(), $fare);
+        $this->assertTrue($r->ok, json_encode($r->body));
+        $this->assertSame(4.6, (float) $r->ride->distance_km);
+    }
+
+    #[Test]
+    public function the_fare_a_409_offers_from_another_trips_outage_is_still_there_for_its_retry(): void
+    {
+        $this->fakeOsrm(['*/route/v1/driving/*' => Http::sequence()
+            ->push($this->osrmRouteBody(4.56789, 9876, 5))
+            ->push([], 503)
+            ->whenEmpty(Http::response($this->osrmRouteBody(4.56789, 9876, 5)))]);
+        $this->riderNearPickup(0.4);
+        $roadFare = (float) $this->quote()->json('fare');
+        $this->travel(601)->seconds();
+        $this->quote()->assertJsonPath('route', null);           // someone else's quote, mid-outage
+        $this->travel(115)->seconds();
+        $this->onlineNearPickup(BodaRider::firstOrFail(), 0.4);
+
+        $changed = $this->boda()->request($this->makePassenger(), $this->trip(), $roadFare);
+        $this->assertSame('fare_changed', $changed->reason());
+        $this->travel(10)->seconds();
+
+        $r = $this->boda()->request($this->makePassenger(), $this->trip(), (float) $changed->body['fare']);
+        $this->assertTrue($r->ok, json_encode($r->body));
+        $this->assertSame($this->straightKm(), (float) $r->ride->distance_km);
+        Http::assertSentCount(2);
+    }
+
+    #[Test]
+    public function a_trip_with_no_road_stays_held_for_the_route_ttl_however_often_it_is_quoted(): void
+    {
+        $this->fakeOsrmRoute(4.56789, 9876, 900);
+        for ($i = 0; $i < 4; $i++) {
+            $this->quote()->assertJsonPath('route', null);
+            $this->travel(150)->seconds();
+        }
+        Http::assertSentCount(1);
     }
 
     #[Test]

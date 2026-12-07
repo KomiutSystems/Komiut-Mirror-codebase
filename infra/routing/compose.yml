@@ -13,7 +13,7 @@ services:
       - '100'
       - --port
       - '5000'
-      - /data/current/nairobi.osrm
+      - /data/current/routing.osrm
     restart: unless-stopped
     init: true
     user: '65534:65534'

@@ -161,7 +161,7 @@ final class OsrmLiveTest extends TestCase
     #[Test]
     public function an_out_of_bbox_point_uses_the_estimate_without_http(): void
     {
-        $from = new Point(-4.0, 40.0);
+        $from = new Point(0.3476, 32.5825);   // Kampala
         $to = new Point(-1.2864, 36.8250);
         $route = app(Router::class)->route($from, $to, true);
 

@@ -348,7 +348,7 @@ final class ResilientRouterTest extends TestCase
     }
 
     #[Test]
-    public function a_failed_call_never_displaces_the_road_a_concurrent_call_cached(): void
+    public function a_failed_call_prices_the_road_a_concurrent_call_cached_and_leaves_it(): void
     {
         $key = 'routing:route:-1.2864,36.8250:-1.2676,36.8108';
         $road = ['distanceKm' => 4.6, 'engineSeconds' => 600, 'source' => 'road', 'haversineKm' => 3.0, 'snapM' => 5, 'polyline' => null, 'at' => now()->timestamp];
@@ -358,7 +358,7 @@ final class ResilientRouterTest extends TestCase
             return Http::response([], 503);
         });
 
-        $this->assertSame('estimate', app(Router::class)->route($this->originPoint(), $this->destinationPoint(), true)->source);
+        $this->assertSame(4.6, app(Router::class)->route($this->originPoint(), $this->destinationPoint(), true)->distanceKm);
         $this->assertSame('road', app(RoutingState::class)->cachedRoute($key)['source']);
     }
 

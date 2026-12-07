@@ -16,6 +16,8 @@ final class ResilientRouter implements Router
     /** A trip quoted all day still re-reads its road this often (a rebuilt map, a bad first answer). */
     private const ROAD_MAX_AGE_SECONDS = 3600;
 
+    private const FIELDS = ['distanceKm', 'engineSeconds', 'source', 'haversineKm', 'snapM', 'polyline'];
+
     public function __construct(
         private readonly OsrmRouter $osrm,
         private readonly EstimateRouter $estimate,
@@ -33,59 +35,54 @@ final class ResilientRouter implements Router
         }
 
         $key = sprintf('routing:route:%.4F,%.4F:%.4F,%.4F', $from->lat, $from->lng, $to->lat, $to->lng);
-        // A request prices whatever its quote left here; only a quote may replace an old entry.
-        $stale = false;
-        try {
-            $value = $this->state->cachedRoute($key);
-            $age = now()->timestamp - (int) ($value['at'] ?? 0);
-            unset($value['at']);
-            $cached = $value === null ? null : new RouteResult(...$value);
-            if ($cached instanceof RouteResult && $cached->source === 'road' && $this->snapAllowed($cached->snapM)
-                && (! $withGeometry || $age < self::ROAD_MAX_AGE_SECONDS)) {
+        [$value, $read] = $this->state->routeEntry($key) ?? [null, null];
+        $cached = $value === null ? null : $this->decode($value);
+        $age = now()->timestamp - (int) ($value['at'] ?? 0);
+        $staleRoad = null;
+
+        // Every hit restarts its window: the next call (request, or a 409's retry) prices the same.
+        if ($cached?->source === 'road' && $this->snapAllowed($cached->snapM)) {
+            if (! $withGeometry || $age < self::ROAD_MAX_AGE_SECONDS) {
+                $this->state->touchRoute($key, $this->cacheSeconds());
                 $this->state->record('route', ['road' => 1]);
-                if ($withGeometry) {
-                    // A quote: its request should still find this, so the window starts now.
-                    $this->state->touchRoute($key, $this->cacheSeconds());
-                }
 
                 return $this->present($cached, $from, $to, $withGeometry);
             }
-            if ($cached instanceof RouteResult && $cached->source === 'estimate'
-                && (! $withGeometry || $age < self::OUTAGE_SECONDS)) {
-                if ($withGeometry) {
-                    $this->state->touchRoute($key, self::OUTAGE_SECONDS);
-                }
+            $staleRoad = $cached;   // a quote re-reads it, but keeps it if OSRM can't answer
+        }
+        if ($cached?->source === 'estimate') {
+            $hold = max(1, (int) ($value['hold'] ?? self::OUTAGE_SECONDS));
+            if (! $withGeometry || $age < $hold) {
+                $this->state->touchRoute($key, $hold);
 
-                // Priced on the straight line moments ago: the request prices the same.
                 return $this->fallback($from, $to, 'estimate_cached');
             }
-            $stale = $cached !== null;
-        } catch (\Throwable) {
-            // A cache outage must not turn a usable route into a failed request.
         }
 
         if (! $this->state->acquire()) {
-            return $this->remember($key, $this->fallback($from, $to), self::OUTAGE_SECONDS, $stale);
+            return $staleRoad !== null
+                ? $this->keepRoad($key, $staleRoad, $from, $to)
+                : $this->hold($key, $read, $this->fallback($from, $to), self::OUTAGE_SECONDS, $from, $to, $withGeometry);
         }
 
         try {
             $route = $this->osrm->route($from, $to, true);
         } catch (\Throwable $error) {
             $outcome = $this->failed($error);
+            if ($staleRoad !== null && ! $this->healthyResponse($error)) {
+                return $this->keepRoad($key, $staleRoad, $from, $to);
+            }
             $fallback = $this->fallback($from, $to, $outcome, $this->healthyResponse($error));
 
             // NoRoute/NoSegment answer the same next time; an outage may not.
-            return $this->remember($key, $fallback, $this->healthyResponse($error) ? $this->cacheSeconds() : self::OUTAGE_SECONDS, $stale);
+            return $this->hold($key, $read, $fallback, $this->healthyResponse($error) ? $this->cacheSeconds() : self::OUTAGE_SECONDS, $from, $to, $withGeometry);
         }
 
         if (! $this->snapAllowed($route->snapM)) {
-            return $this->remember($key, $this->fallback($from, $to, 'snap_rejected', true), $this->cacheSeconds(), $stale);
+            return $this->hold($key, $read, $this->fallback($from, $to, 'snap_rejected', true), $this->cacheSeconds(), $from, $to, $withGeometry);
         }
 
-        try {
-            $this->state->cacheRoute($key, get_object_vars($route) + ['at' => now()->timestamp]);
-        } catch (\Throwable) {
-        }
+        $this->state->cacheRoute($key, get_object_vars($route) + ['at' => now()->timestamp]);
         $this->state->record('route', ['road' => 1], true);
 
         return $this->present($route, $from, $to, $withGeometry);
@@ -155,18 +152,36 @@ final class ResilientRouter implements Router
     }
 
     /**
-     * A straight-line answer is kept for its trip, so the next call (the request, or a 409's retry) prices the same.
-     * It never displaces a fresh road another call just cached; it replaces the old entry this call refreshed.
+     * A straight-line answer is kept for its trip, so the next call prices the same. It is written only if the
+     * entry is still what this call read; if another call cached a road meanwhile, that road is what it prices.
      */
-    private function remember(string $key, RouteResult $estimate, int $seconds, bool $replace): RouteResult
+    private function hold(string $key, ?string $read, RouteResult $estimate, int $seconds, Point $from, Point $to, bool $geometry): RouteResult
     {
-        try {
-            $value = get_object_vars($estimate) + ['at' => now()->timestamp];
-            $replace ? $this->state->cacheRoute($key, $value, $seconds) : $this->state->cacheRouteIfAbsent($key, $value, $seconds);
-        } catch (\Throwable) {
+        $held = $this->state->putRoute($key, get_object_vars($estimate) + ['at' => now()->timestamp, 'hold' => $seconds], $seconds, $read);
+        $winner = $held === null ? null : $this->decode($held);
+        if ($winner?->source === 'road' && $this->snapAllowed($winner->snapM)) {
+            return $this->present($winner, $from, $to, $geometry);
         }
 
         return $estimate;
+    }
+
+    /** OSRM couldn't re-read an hour-old road: keep pricing it ('at' unchanged, so the next quote tries again). */
+    private function keepRoad(string $key, RouteResult $road, Point $from, Point $to): RouteResult
+    {
+        $this->state->touchRoute($key, $this->cacheSeconds());
+
+        return $this->present($road, $from, $to, true);
+    }
+
+    /** @param array<string, mixed> $value */
+    private function decode(array $value): ?RouteResult
+    {
+        try {
+            return new RouteResult(...array_intersect_key($value, array_flip(self::FIELDS)));
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     private function cacheSeconds(): int
@@ -208,10 +223,10 @@ final class ResilientRouter implements Router
     private function inside(Point $point): bool
     {
         return is_finite($point->lat) && is_finite($point->lng)
-            && $point->lat >= (float) config('routing.bbox.min_lat', -1.50)
-            && $point->lat <= (float) config('routing.bbox.max_lat', -1.05)
-            && $point->lng >= (float) config('routing.bbox.min_lng', 36.60)
-            && $point->lng <= (float) config('routing.bbox.max_lng', 37.15);
+            && $point->lat >= (float) config('routing.bbox.min_lat', -4.80)
+            && $point->lat <= (float) config('routing.bbox.max_lat', 5.50)
+            && $point->lng >= (float) config('routing.bbox.min_lng', 33.85)
+            && $point->lng <= (float) config('routing.bbox.max_lng', 41.95);
     }
 
     private function snapAllowed(?int $metres): bool

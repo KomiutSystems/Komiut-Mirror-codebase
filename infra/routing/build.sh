@@ -135,16 +135,16 @@ cp -- "$SCRIPT_DIR/boda.lua" "$build/boda.lua"
 cp -- "$SCRIPT_DIR/lock.env" "$build/lock.env"
 printf '%s\n' "$expected" >"$build/source.md5"
 
-# Keep this bbox identical to config/routing.php.
-osmium extract -b 36.60,-1.50,37.15,-1.05 --strategy=smart "$source_pbf" -o "$build/nairobi.osm.pbf"
-osmium tags-filter --omit-referenced "$build/nairobi.osm.pbf" 'w/highway=motorway,motorway_link' -o "$build/motorways.osm.pbf"
+# The whole Kenya extract is routed; config/routing.php bounds the requests sent here.
+ln -- "$source_pbf" "$build/routing.osm.pbf" 2>/dev/null || cp -- "$source_pbf" "$build/routing.osm.pbf"
+osmium tags-filter --omit-referenced "$build/routing.osm.pbf" 'w/highway=motorway,motorway_link' -o "$build/motorways.osm.pbf"
 osmium cat "$build/motorways.osm.pbf" -f opl >"$build/motorways.opl"
 osmium cat "$build/motorways.osm.pbf" -f osm >"$build/motorways.osm"
 printf 'Motorway and motorway_link ways (owner review required):\n'
 cat "$build/motorways.opl"
 
 # Osmium tag expressions are case-sensitive, so filter names before comparing them in Python.
-osmium tags-filter --omit-referenced "$build/nairobi.osm.pbf" w/name w/official_name w/alt_name -o "$build/named-ways.osm"
+osmium tags-filter --omit-referenced "$build/routing.osm.pbf" w/name w/official_name w/alt_name -o "$build/named-ways.osm"
 python3 - "$build/named-ways.osm" "$build/expressway.osm" "$build/motorways.osm" "$build/expressway-ramps.osm" <<'PY'
 from collections import defaultdict, deque
 import sys, xml.etree.ElementTree as ET
@@ -221,15 +221,15 @@ if missing:
 print(f"Expressway access guard passed for {len(highways)} ways, including {len(ramps)} connected ramps")
 PY
 
-osmium tags-filter "$build/nairobi.osm.pbf" n/amenity n/shop n/tourism 'n/place=suburb,neighbourhood' \
+osmium tags-filter "$build/routing.osm.pbf" n/amenity n/shop n/tourism 'n/place=suburb,neighbourhood' \
     'w/building=commercial,retail' w/landuse=retail -o "$build/poi.osm.pbf"
 osmium export "$build/poi.osm.pbf" -f geojsonseq --attributes=type,id --add-unique-id=type_id -o "$build/poi.geojsonseq"
 
 docker pull "$OSRM_IMAGE"
 docker run --rm --mount "type=bind,source=$build,target=/data" --mount "type=bind,source=$build/boda.lua,target=/opt/boda.lua,readonly" \
-    "$OSRM_IMAGE" osrm-extract --threads "$threads" -p /opt/boda.lua /data/nairobi.osm.pbf
+    "$OSRM_IMAGE" osrm-extract --threads "$threads" -p /opt/boda.lua /data/routing.osm.pbf
 docker run --rm --mount "type=bind,source=$build,target=/data" \
-    "$OSRM_IMAGE" osrm-contract --threads "$threads" /data/nairobi.osrm
+    "$OSRM_IMAGE" osrm-contract --threads "$threads" /data/routing.osrm
 
 # OSRM creates .fileIndex as mode 0700 regardless of umask; the runtime UID needs read access.
 python3 - "$build" <<'PY'
@@ -247,7 +247,7 @@ candidate="komiut-routing-candidate-$$"
 docker run --detach --name "$candidate" --publish 127.0.0.1:5001:5000 \
     --user 65534:65534 --read-only --cap-drop ALL --security-opt no-new-privileges:true --memory 1536m --init \
     --mount "type=bind,source=$build,target=/data,readonly" "$OSRM_IMAGE" \
-    osrm-routed --algorithm ch --max-table-size 100 --max-matching-size 100 --port 5000 /data/nairobi.osrm >/dev/null
+    osrm-routed --algorithm ch --max-table-size 100 --max-matching-size 100 --port 5000 /data/routing.osrm >/dev/null
 ready=0
 for _attempt in {1..60}; do
     if curl --silent --fail --noproxy '*' --connect-timeout 1 --max-time 2 'http://127.0.0.1:5001/nearest/v1/driving/36.825,-1.2864?number=1' >/dev/null; then
