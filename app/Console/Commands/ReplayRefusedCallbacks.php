@@ -5,14 +5,17 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Http\Middleware\CallbackSourceAllowlist;
+use App\Models\Boda\BodaCommissionPayment;
 use App\Models\InvoicePayment;
 use App\Models\Mpesa;
 use App\Models\RefusedCallback;
 use App\Models\Transaction;
+use App\Support\Http\SecretPath;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Http\Kernel as HttpKernel;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
@@ -75,7 +78,7 @@ class ReplayRefusedCallbacks extends Command
         $failed = 0;
         foreach ($rows as $row) {
             if ($this->option('dry-run')) {
-                $this->line("#{$row->id} {$row->created_at} {$row->source} from {$row->ip}: {$row->method} {$row->path}");
+                $this->line("#{$row->id} {$row->created_at} {$row->source} from {$row->ip}: {$row->method} ".SecretPath::redact((string) $row->path));
 
                 continue;
             }
@@ -99,10 +102,10 @@ class ReplayRefusedCallbacks extends Command
             ])->save();
 
             if ($done) {
-                $this->line("#{$row->id} {$row->path}: {$note}");
+                $this->line("#{$row->id} ".SecretPath::redact((string) $row->path).": {$note}");
             } else {
                 $failed++;
-                $this->error("#{$row->id} {$row->path}: NOT recorded -- {$note}");
+                $this->error("#{$row->id} ".SecretPath::redact((string) $row->path).": NOT recorded -- {$note}");
             }
         }
 
@@ -129,7 +132,7 @@ class ReplayRefusedCallbacks extends Command
 
         // These record nothing of their own that could be looked up: an
         // accepted answer is all there is.
-        if (preg_match('#/(validation/\d+|pull/callback/\d+|billing/mpesa/validation|coop/stk/response)$#', $path)) {
+        if (preg_match('#/(validation/\d+|pull/callback/\d+|billing/mpesa/validation|coop/stk/response|boda/commission/c2b/[^/]+/validation)$#', $path)) {
             return [true, 'accepted'];
         }
 
@@ -144,6 +147,14 @@ class ReplayRefusedCallbacks extends Command
         $ref = $this->transactionRef($path, $fields, (string) $row->body);
         if ($ref === null) {
             return [false, 'no transaction id in the kept body to verify against'];
+        }
+
+        if (preg_match('#/boda/commission/c2b/[^/]+/confirmation$#', $path)) {
+            $ref = strtoupper($ref);
+
+            return BodaCommissionPayment::where('mpesa_receipt', $ref)->exists() || DB::table('boda_paybill_unmatched')->where('trans_id', $ref)->exists()
+                ? [true, "boda fee payment {$ref} recorded"]
+                : [false, "answered {$status} but boda fee payment {$ref} was not recorded -- see the receiver's log"];
         }
 
         if (str_contains($path, 'billing/mpesa/confirmation')) {

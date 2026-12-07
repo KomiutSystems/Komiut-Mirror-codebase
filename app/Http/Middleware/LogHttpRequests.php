@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Middleware;
 
 use App\Models\User;
+use App\Support\Http\SecretPath;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Context;
@@ -77,7 +78,7 @@ class LogHttpRequests
 
             DB::table('request_logs')->insert([
                 'method' => substr($request->getMethod(), 0, 10),
-                'path' => substr('/'.ltrim($request->path(), '/'), 0, 255),
+                'path' => substr(SecretPath::redact('/'.ltrim($request->path(), '/')), 0, 255),
                 'status' => $response->getStatusCode(),
                 'duration_ms' => $duration,
                 'user_id' => $user instanceof User ? $user->getKey() : null,

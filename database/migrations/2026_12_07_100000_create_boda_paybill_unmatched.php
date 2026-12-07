@@ -17,7 +17,10 @@ return new class extends Migration
 
         Schema::create('boda_paybill_unmatched', function (Blueprint $table): void {
             $table->id();
+            // '' when it came on a URL no brand's secret matches.
             $table->string('brand', 32);
+            // no_rider, prompt_mismatch, unknown_url
+            $table->string('reason', 24)->nullable();
             $table->string('trans_id', 32)->unique();
             $table->string('account', 64)->nullable();
             $table->bigInteger('amount_cents');

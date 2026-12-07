@@ -36,6 +36,7 @@ class RegisterBodaPaybill extends Command
         // Never print the URL: the secret is in it.
         $this->line("{$brand} {$shortCode}: ".json_encode(array_intersect_key($answer, array_flip(['ResponseCode', 'ResponseDescription', 'errorCode', 'errorMessage']))));
 
-        return (string) ($answer['ResponseCode'] ?? '') === '0' ? self::SUCCESS : self::FAILURE;
+        // v2 answers success as "00000000".
+        return preg_match('/^0+$/', (string) ($answer['ResponseCode'] ?? '')) === 1 ? self::SUCCESS : self::FAILURE;
     }
 }

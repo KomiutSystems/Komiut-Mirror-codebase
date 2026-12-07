@@ -7,6 +7,7 @@ namespace App\Http\Middleware;
 use App\Models\RefusedCallback;
 use App\Services\Platform\PlatformEvent;
 use App\Services\Platform\PlatformNotifier;
+use App\Support\Http\SecretPath;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -133,7 +134,7 @@ final class CallbackSourceAllowlist
         Log::warning('payment callback refused: not from its sender', [
             'source' => $source,
             'ip' => $ip,
-            'path' => $request->path(),
+            'path' => SecretPath::redact($request->path()),
             'refused_callback_id' => $refused?->id,
             'body' => $refused === null ? mb_strcut($body, 0, 4096) : null,
         ]);
@@ -147,7 +148,7 @@ final class CallbackSourceAllowlist
                 summary: "A {$source} payment notification came from {$ip}, which is not on its list. If the sender "
                     .'is genuine, add the address and run payments:replay-refused so the payment is recorded.',
                 subject: ['type' => 'callback_source', 'id' => $source],
-                data: ['ip' => $ip, 'path' => $request->path(), 'refused_callback_id' => $refused?->id],
+                data: ['ip' => $ip, 'path' => SecretPath::redact($request->path()), 'refused_callback_id' => $refused?->id],
                 dedupeKey: 'payment.callback.refused:'.$source.':'.$ip,
                 windowMinutes: 60,
             ));
