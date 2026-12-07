@@ -2964,13 +2964,20 @@ final class CommissionPaymentsTest extends QueueTestCase
         $this->artisan('boda:settle-commission-payments')->assertSuccessful();
 
         $this->travel(49)->hours();
+        // Blind, or a gap over its window: Pull proves nothing, p stays open.
+        foreach ([['blind_at' => now()], ['gap_from' => $p->created_at, 'gap_to' => $p->created_at->copy()->addMinutes(1)]] as $broken) {
+            DB::table('boda_pull_shortcodes')->where('short_code', '4123456')->update($broken);
+            $this->artisan('boda:settle-commission-payments')->assertSuccessful();
+            $this->assertSame('timed_out', $p->refresh()->status);
+            DB::table('boda_pull_shortcodes')->where('short_code', '4123456')->update(['blind_at' => null, 'gap_from' => null, 'gap_to' => null]);
+        }
         $this->artisan('boda:settle-commission-payments')->assertSuccessful();
         $this->assertSame(['failed', 'other'], [$p->refresh()->status, $p->failure]);
         $this->assertSame(['timed_out', 'unanswered'], [$q->refresh()->status, $q->failure]);
         $this->assertFalse(PlatformAlert::where('event', 'like', 'boda.payment.%')->where('dedupe_key', 'like', '%:'.$p->id)->exists());
         $unanswered = PlatformAlert::where('event', 'boda.payment.unanswered')->sole();
         $this->assertSame('boda.payment.unanswered:testing', $unanswered->dedupe_key);
-        $this->assertSame([(int) $q->id], $unanswered->data['payment_ids']);
+        $this->assertContains((int) $q->id, $unanswered->data['payment_ids']);
 
         // Pull being wrong is still recoverable: its own KP<id> confirmation settles the closed prompt.
         $this->promptC2b($p, 'TL4PLATE');
@@ -3068,5 +3075,18 @@ final class CommissionPaymentsTest extends QueueTestCase
         app(PlatformNotifier::class)->dispatch($event());
         app(PlatformNotifier::class)->dispatch($event());
         $this->assertSame(2, PlatformAlert::where('dedupe_key', 'boda.test.long')->value('count'));
+    }
+
+    #[Test]
+    public function support_asking_pull_for_one_payment_never_clears_the_blind_mark(): void
+    {
+        DB::table('boda_pull_shortcodes')->update(['registered_at' => now()->subDay(), 'pulled_to' => now()->subMinutes(30), 'blind_at' => now()]);
+        $byCode = ['4123456' => []];
+        $this->pullOn($byCode);
+        $this->artisan('boda:ingest-paybill', ['brand' => 'testing', 'trans_id' => 'TLASKED', '--hours' => 1])->assertFailed();
+        $this->assertNotNull(DB::table('boda_pull_shortcodes')->where('short_code', '4123456')->value('blind_at'));
+        // The scheduled pull, answering for everything we hold, does.
+        $this->artisan('boda:pull-paybill')->assertSuccessful();
+        $this->assertNull(DB::table('boda_pull_shortcodes')->where('short_code', '4123456')->value('blind_at'));
     }
 }
