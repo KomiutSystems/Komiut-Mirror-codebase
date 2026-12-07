@@ -8,12 +8,15 @@ use App\Models\Invoice;
 use App\Models\InvoicePayment;
 use App\Models\Mpesa;
 use App\Models\MpesaLog;
+use App\Models\PlatformNotification;
 use App\Models\Subscription;
 use App\Models\SubscriptionType;
 use App\Models\Transaction;
 use App\Services\Billing\InvoiceService;
 use App\Support\Http\CallbackBody;
 use Illuminate\Http\Request;
+use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Queues\QueueTestCase;
@@ -173,6 +176,114 @@ final class CallbackBodyOnlyTest extends QueueTestCase
 
         $this->fromSafaricom($url, $body)->assertOk()->assertSee('Confirmed');
         $this->assertTrue(InvoicePayment::withoutGlobalScopes()->where('mpesa_receipt', 'BILLQ00001')->exists());
+    }
+
+    /** A real form post: PHP fills the request bag from the body, and the raw body stays readable. */
+    private function formFrom(string $ip, string $url, array $body): TestResponse
+    {
+        return $this->withServerVariables(['REMOTE_ADDR' => $ip])
+            ->call('POST', $url, $body, [], [], ['CONTENT_TYPE' => 'application/x-www-form-urlencoded'], http_build_query($body));
+    }
+
+    /** @return list<string> TransIDs the console was told about */
+    private function alerted(): array
+    {
+        return PlatformNotification::where('event', 'payment.reconciliation.failed')->get()
+            ->flatMap(fn (PlatformNotification $n): array => (array) ($n->data['sampleRefs'] ?? []))->values()->all();
+    }
+
+    #[Test]
+    public function a_form_post_with_a_query_is_refused_traced_from_its_body_and_alerted(): void
+    {
+        $this->bus();
+
+        $this->formFrom(self::SAFARICOM, '/api/confirmation/4?TransAmount=1', $this->confirmation('FORMQ00001'))->assertOk()->assertSee('Success');
+        $this->assertFalse($this->recorded('FORMQ00001'));
+        $this->assertSame('5000.00', json_decode((string) MpesaLog::where('trans_id', 'FORMQ00001')->sole()->log, true)['TransAmount']);
+
+        $url = '/api/testing/rest/mpesa/confirmation';
+        $this->formFrom(self::SAFARICOM, $url.'?TransAmount=1', $this->confirmation('FORMQ00002'))->assertOk()->assertSee('"ResultCode":1', false);
+        $this->assertFalse($this->recorded('FORMQ00002'));
+        $this->assertSame('5000.00', json_decode((string) MpesaLog::where('trans_id', 'FORMQ00002')->sole()->log, true)['TransAmount']);
+
+        $this->assertSame(['FORMQ00001', 'FORMQ00002'], $this->alerted(), 'a refused body with its own TransID may be real money');
+        $this->assertStringNotContainsString('254700111222', (string) json_encode(PlatformNotification::all()->toArray()));
+
+        $this->formFrom(self::SAFARICOM, $url, $this->confirmation('FORMOK0001'))->assertOk()->assertSee('"ResultCode":0', false);
+        $this->assertTrue($this->recorded('FORMOK0001'));
+        $this->assertSame(5000.0, (float) Mpesa::withoutGlobalScopes()->where('TransID', 'FORMOK0001')->value('TransAmount'));
+    }
+
+    #[Test]
+    public function a_post_without_a_transid_of_its_own_raises_no_alert(): void
+    {
+        $this->bus();
+
+        $this->fromSafaricom('/api/confirmation/4?'.http_build_query($this->confirmation('QONLY00001')), $this->balanceResult())->assertOk();
+        $this->fromSafaricom('/api/confirmation/4', $this->balanceResult())->assertOk();
+
+        $this->assertSame([], $this->alerted());
+    }
+
+    #[Test]
+    public function a_refused_ncba_rest_post_is_traced_first_with_its_credentials_masked(): void
+    {
+        config(['services.ncba.username' => 'ncbauser', 'services.ncba.password' => 'ncbapass']);
+        $this->bus();
+        $body = ['Username' => 'ncbauser', 'Password' => 'ncbapass'] + $this->confirmation('NCBAQ00009');
+
+        $this->withServerVariables(['REMOTE_ADDR' => '196.28.11.2'])->postJson('/api/rest/mpesa/confirmation_new?x=1', $body)
+            ->assertOk()->assertSee('"ResultCode":1', false);
+
+        $log = MpesaLog::where('trans_id', 'NCBAQ00009')->sole()->log;
+        $this->assertStringNotContainsString('ncbapass', (string) $log);
+        $this->assertStringNotContainsString('ncbauser', (string) $log);
+        $this->assertSame('5000.00', json_decode((string) $log, true)['TransAmount']);
+        $this->assertSame(0, Mpesa::withoutGlobalScopes()->count());
+        $this->assertSame(['NCBAQ00009'], $this->alerted());
+    }
+
+    #[Test]
+    public function billing_takes_a_form_body_and_refuses_one_with_a_query(): void
+    {
+        $invoice = $this->invoice();
+        $url = '/api/testing/billing/mpesa/confirmation';
+        $body = ['TransID' => 'BILLF00001', 'TransAmount' => '600', 'BillRefNumber' => $invoice->invoice_number, 'MSISDN' => '254700111222'];
+
+        $this->formFrom(self::SAFARICOM, $url.'?TransAmount=1', $body)->assertOk();
+        $this->assertSame(0, InvoicePayment::withoutGlobalScopes()->count());
+        $this->assertSame(['BILLF00001'], $this->alerted());
+
+        $this->formFrom(self::SAFARICOM, $url, $body)->assertOk()->assertSee('Confirmed');
+        $paid = InvoicePayment::withoutGlobalScopes()->where('mpesa_receipt', 'BILLF00001')->sole();
+        $this->assertSame(600.0, (float) $paid->amount);
+    }
+
+    #[Test]
+    public function refusal_log_lines_name_no_payer(): void
+    {
+        $lines = [];
+        Event::listen(MessageLogged::class, function (MessageLogged $m) use (&$lines): void {
+            $lines[] = $m->message.' '.json_encode($m->context);
+        });
+        config(['services.ncba.username' => 'ncbauser', 'services.ncba.password' => 'ncbapass']);
+        $this->bus();
+        $invoice = $this->invoice();
+
+        $this->fromSafaricom('/api/confirmation/4?x=1', $this->confirmation('NOPII00001'))->assertOk();
+        $this->fromSafaricom('/api/testing/rest/mpesa/confirmation?x=1', $this->confirmation('NOPII00002'))->assertOk();
+        $this->withServerVariables(['REMOTE_ADDR' => '196.28.11.2'])
+            ->postJson('/api/rest/mpesa/confirmation_new?x=1', ['Username' => 'ncbauser', 'Password' => 'ncbapass'] + $this->confirmation('NOPII00003'))->assertOk();
+        $this->fromSafaricom('/api/testing/billing/mpesa/confirmation?x=1', $this->confirmation('NOPII00004', ['BillRefNumber' => $invoice->invoice_number]))->assertOk();
+
+        $refusals = array_values(array_filter($lines, fn (string $l): bool => str_contains($l, 'not recorded')));
+        $this->assertCount(4, $refusals);
+        foreach ($refusals as $line) {
+            $this->assertStringNotContainsString('254700111222', $line);
+            $this->assertStringNotContainsString('JANE', $line);
+            $this->assertStringNotContainsString('ncbapass', $line);
+        }
+        $this->assertStringContainsString('NOPII00001', $refusals[0]);
     }
 
     #[Test]

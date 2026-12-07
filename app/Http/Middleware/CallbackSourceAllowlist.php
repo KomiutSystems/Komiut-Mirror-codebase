@@ -7,6 +7,7 @@ namespace App\Http\Middleware;
 use App\Models\RefusedCallback;
 use App\Services\Platform\PlatformEvent;
 use App\Services\Platform\PlatformNotifier;
+use App\Support\Http\CallbackBody;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -58,7 +59,7 @@ final class CallbackSourceAllowlist
     private const MAX_BODY = 16384;
 
     /** Fields a sender authenticates with: masked wherever they appear. */
-    private const CREDENTIALS = 'Username|Password';
+    public const CREDENTIALS = 'Username|Password';
 
     public function handle(Request $request, Closure $next, string ...$sources): Response
     {
@@ -192,8 +193,10 @@ final class CallbackSourceAllowlist
      */
     private function looksLikePayment(Request $request): bool
     {
+        // The body only: a query string must not move junk into the payment bucket.
+        $fields = CallbackBody::fields($request);
         foreach (['TransID', 'Narration', 'TransactionId'] as $key) {
-            if (filled($request->input($key))) {
+            if (is_scalar($fields[$key] ?? null) && filled($fields[$key])) {
                 return true;
             }
         }
@@ -217,7 +220,9 @@ final class CallbackSourceAllowlist
         $u = (string) config('services.ncba.username');
         $p = (string) config('services.ncba.password');
 
-        $given = [(string) $request->input('Username', ''), (string) $request->input('Password', '')];
+        // The body only, scalars only: a query string cannot sign a post in.
+        $fields = CallbackBody::fields($request);
+        $given = array_map(fn (string $k): string => is_scalar($fields[$k] ?? null) ? (string) $fields[$k] : '', ['Username', 'Password']);
         if ($given === ['', '']) {
             $raw = html_entity_decode((string) $request->getContent(), ENT_QUOTES | ENT_XML1);
             if (preg_match('#<(?:\w+:)?Username\b[^>]*>(.*?)<#is', $raw, $mu)

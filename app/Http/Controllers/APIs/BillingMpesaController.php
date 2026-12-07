@@ -58,10 +58,11 @@ class BillingMpesaController extends Controller
 
         if (CallbackBody::hasQuery($request)
             || ! CallbackBody::carries(['r' => $reference, 'a' => $amount, 't' => $receipt], ['r', 'a', 't'])) {
+            $ids = ['TransID' => $receipt, 'TransAmount' => $amount];
             Log::warning('billing C2B: post is not a C2B confirmation body, not recorded', [
-                'receipt' => is_scalar($receipt) ? mb_substr((string) $receipt, 0, 32) : null,
                 'query' => CallbackBody::hasQuery($request),
-            ]);
+            ] + CallbackBody::ids($ids));
+            CallbackBody::alertRefused($ids);
 
             return response()->json(['ResultCode' => 0, 'ResultDesc' => 'Received']);
         }

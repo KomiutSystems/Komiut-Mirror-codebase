@@ -11,6 +11,7 @@ use App\Support\Http\CallbackBody;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Log;
+use Throwable;
 
 class NCBARestPaymentsController extends Controller
 {
@@ -43,9 +44,9 @@ class NCBARestPaymentsController extends Controller
 
         if (CallbackBody::hasQuery($request) || ! CallbackBody::carries($fields, ['TransID', 'TransAmount', 'BusinessShortCode'])) {
             Log::warning('ncba rest: post is not a C2B confirmation body, not recorded', [
-                'trans_id' => CallbackBody::transId($fields),
                 'query' => CallbackBody::hasQuery($request),
-            ]);
+            ] + CallbackBody::ids($fields));
+            CallbackBody::alertRefused($fields);
 
             return '{"ResultCode":1, "ResultDesc":"Rejected", "ThirdPartyTransID": 1}';
         }
@@ -76,7 +77,8 @@ class NCBARestPaymentsController extends Controller
         $jsonString = json_encode($xmlObject);
         $jsonObject = json_decode($jsonString);
 
-        $response = json_decode($this->savePayments($jsonObject));
+        // Unparseable XML decodes to false or a string: an empty bag, refused for want of credentials.
+        $response = json_decode($this->savePayments(is_array($jsonObject) || is_object($jsonObject) ? $jsonObject : []));
 
         return $response->ResultCode == 0 ? 'OK' : 'FAIL';
     }
@@ -84,13 +86,25 @@ class NCBARestPaymentsController extends Controller
     public function restMpesaNewPayments(Request $request)
     {
         // The body only, never the query (see CallbackBody).
+        $fields = CallbackBody::fields($request);
         if (CallbackBody::hasQuery($request)) {
-            Log::warning('ncba rest: post carries a query string, not recorded', ['trans_id' => CallbackBody::transId(CallbackBody::fields($request))]);
+            // Traced first, credentials masked, as the other receivers trace a refusal.
+            try {
+                MpesaLog::create([
+                    'trans_id' => CallbackBody::transId($fields) ?? '',
+                    'log' => json_encode(CallbackBody::masked($fields)),
+                    'ip_address' => $request->getClientIp(),
+                ]);
+            } catch (Throwable $e) {
+                Log::error('ncba rest: could not write MpesaLog', ['error' => $e->getMessage()]);
+            }
+            Log::warning('ncba rest: post carries a query string, not recorded', CallbackBody::ids($fields));
+            CallbackBody::alertRefused($fields);
 
             return '{"ResultCode":1, "ResultDesc":"Rejected"}';
         }
 
-        return $this->savePayments(CallbackBody::fields($request));
+        return $this->savePayments($fields);
     }
 
     /**
@@ -128,9 +142,9 @@ class NCBARestPaymentsController extends Controller
      * (This block used to say the opposite, describing the state before the two
      * copies were merged; it was left behind by that refactor.)
      */
-    public function savePayments($request)
+    public function savePayments(array|object $request)
     {
-        $fields = $request instanceof Request ? $request->all() : (array) $request;
+        $fields = (array) $request;
 
         $mpesaLog = new MpesaLog;
         $mpesaLog->log = json_encode($fields);

@@ -6,6 +6,7 @@ namespace Tests\Feature\Wallet;
 
 use App\Enums\WalletEntryKind;
 use App\Models\Mpesa;
+use App\Models\PlatformNotification;
 use App\Models\User;
 use App\Models\Wallet;
 use App\Models\WalletTransaction;
@@ -263,7 +264,12 @@ final class WalletConfirmationTrustTest extends QueueTestCase
         [$user, $accountNo] = $this->passengerWithAccount();
         $url = '/api/wallet/c2b/'.self::SECRET.'/confirmation';
         $this->postJson($url.'?'.http_build_query($this->confirmation($accountNo)), ['Result' => ['ResultType' => 0, 'ResultCode' => 0]])->assertOk();
-        $this->postJson($url.'?x=1', $this->confirmation($accountNo))->assertOk();
+        $this->postJson($url.'?x=1', $body = $this->confirmation($accountNo))->assertOk();
         $this->assertSame(0, $this->balance($user));
+
+        // The refused real body is surfaced by TransID, never by payer.
+        $alert = PlatformNotification::where('event', 'payment.reconciliation.failed')->sole();
+        $this->assertSame([$body['TransID']], $alert->data['sampleRefs']);
+        $this->assertStringNotContainsString((string) $body['MSISDN'], (string) json_encode($alert->toArray()));
     }
 }

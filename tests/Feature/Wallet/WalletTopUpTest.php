@@ -474,6 +474,30 @@ final class WalletTopUpTest extends QueueTestCase
     }
 
     #[Test]
+    public function the_callback_reads_its_json_body_never_the_query(): void
+    {
+        $this->provisionFloat();
+        $this->fakeDarajaAccepts();
+        $user = $this->passenger();
+        $this->postJson(self::TOP_UPS, ['amount' => 500, 'source' => 'mpesa'])->assertOk();
+        $attempt = WalletTopUp::firstOrFail();
+        $this->fakeDarajaConfirms();
+        $url = '/api/wallet/top-ups/'.$attempt->callback_nonce.'/callback';
+
+        // Another tenant's balance result relayed to this URL, a verified success only in the query.
+        $this->postJson($url.'?'.http_build_query(['Body' => ['stkCallback' => [
+            'ResultCode' => 0,
+            'CallbackMetadata' => ['Item' => [['Name' => 'Amount', 'Value' => 500], ['Name' => 'MpesaReceiptNumber', 'Value' => 'TGXQUERY01']]],
+        ]]]), ['Result' => ['ResultType' => 0, 'ResultCode' => 0, 'TransactionID' => 'SKL0000000']])->assertOk();
+
+        $this->assertNotSame(WalletTopUpStatus::Completed, $attempt->refresh()->status);
+        $this->assertNull($attempt->rail_receipt);
+        $this->assertSame(0, app(WalletService::class)->balanceCents((int) $user->id));
+        $this->assertSame(0, WalletTransaction::count());
+        $this->assertNull(Mpesa::withoutGlobalScopes()->where('TransID', 'TGXQUERY01')->first());
+    }
+
+    #[Test]
     public function the_callback_can_cancel_a_prompt_without_crediting(): void
     {
         $this->provisionFloat();

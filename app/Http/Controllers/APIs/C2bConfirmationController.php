@@ -105,10 +105,9 @@ class C2bConfirmationController extends Controller
         // not a C2B confirmation: kept in mpesa_logs above, recorded nowhere, still acked.
         if (CallbackBody::hasQuery($request) || ! CallbackBody::carries($fields, ['TransID', 'TransAmount', 'BusinessShortCode'])) {
             Log::warning('c2b confirmation: post is not a C2B confirmation body, not recorded', [
-                'setting_id' => $id,
-                'trans_id' => CallbackBody::transId($fields),
-                'query' => CallbackBody::hasQuery($request),
-            ]);
+                'setting_id' => $id, 'query' => CallbackBody::hasQuery($request),
+            ] + CallbackBody::ids($fields));
+            CallbackBody::alertRefused($fields);
 
             return $this->ack(['C2BPaymentConfirmationResult' => 'Success']);
         }
