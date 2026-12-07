@@ -1031,6 +1031,9 @@ final class CommissionPaymentsTest extends QueueTestCase
         $this->assertNull($p->refresh()->mpesa_receipt);
         $this->assertSame([null, 'prompt_settled_unverified'], $this->kept('TL6AGAIN'));
         $this->assertTrue($this->alerted('TL6AGAIN'));
+        // While the prompt's own receipt is unknown this may be that very transaction: not bookable as new.
+        $this->artisan('boda:match-paybill', ['trans_id' => 'TL6AGAIN', 'rider' => $rider->id, '--as-new' => true])->assertFailed();
+        $this->assertSame(1, BodaRiderLedgerEntry::where('kind', 'commission_payment')->count());
 
         // The prompt's own receipt then arrives; the hand payment stays kept and only --as-new books it.
         $this->daraja($p, '0', 'TL6OWN');

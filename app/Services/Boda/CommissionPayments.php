@@ -288,6 +288,12 @@ final class CommissionPayments
         if ($row->payment_id !== null && BodaCommissionPayment::whereKey($row->payment_id)->whereNotNull('ledger_id')->exists()) {
             return 'already_matched';
         }
+        $promptId = self::paymentIdFromAccount((string) $row->account);
+        if ($asNew && $promptId !== null
+            && BodaCommissionPayment::whereKey($promptId)->where('via', BodaCommissionPayment::STK)->whereNull('mpesa_receipt')->exists()) {
+            // Until the prompt's own receipt is known, this may be that very transaction.
+            return 'prompt_receipt_unknown';
+        }
         if ((string) $row->brand === '') {
             DB::table('boda_paybill_confirmations')->where('id', $row->id)->where('brand', '')->update(['brand' => $brand, 'updated_at' => now()]);
             $row = DB::table('boda_paybill_confirmations')->where('id', $row->id)->first();
