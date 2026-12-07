@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Owner: launch AL2023 arm64 t4g.medium (Kenya), standard CPU credits, 20GB gp3, public IPv4.
+# Owner: launch AL2023 arm64 t4g.large for the first Kenya build (extract peaks ~5.3GB), then run on t4g.small
+# (serving Kenya takes ~1GB); resize to t4g.large again to rebuild. Standard CPU credits, 20GB gp3, public IPv4.
 # Owner: restrict inbound 5000 to the app security group; assign the SSM IAM role.
 # Owner: create the EC2 status-check auto-recover alarm and copy the POI export to S3.
 # Owner: set ROUTING_URL and ROUTING_DRIVER in SSM after review; this script does neither.
