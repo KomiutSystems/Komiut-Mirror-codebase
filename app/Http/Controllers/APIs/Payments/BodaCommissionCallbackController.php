@@ -17,7 +17,7 @@ use Illuminate\Support\Facades\Log;
  * the body is trusted: a success is re-checked with stkQuery and the amount is
  * the one we prompted for. Always 200, so Safaricom never retries into a storm.
  * The raw body (never the nonce) goes to mpesa_logs first; the app log gets
- * identifiers only.
+ * the payment id only, never the checkout (with the nonce, the route's only credential).
  */
 class BodaCommissionCallbackController extends Controller
 {
@@ -31,7 +31,7 @@ class BodaCommissionCallbackController extends Controller
         try {
             MpesaLog::create(['trans_id' => $checkout, 'log' => json_encode(['payment_id' => $paymentId] + (array) $request->all()), 'ip_address' => 'boda-stk']);
         } catch (\Throwable $e) {
-            Log::error('boda commission callback: raw body not kept', ['payment_id' => $paymentId, 'checkout' => $checkout, 'exception' => $e::class]);
+            Log::error('boda commission callback: raw body not kept', ['payment_id' => $paymentId, 'exception' => $e::class]);
         }
         try {
             if ($this->payments->applyCallback($nonce, $callback) === null) {
@@ -47,7 +47,7 @@ class BodaCommissionCallbackController extends Controller
                 }
             }
             Log::error('boda commission callback failed', [
-                'payment_id' => $paymentId, 'checkout' => $checkout, 'result_code' => $callback['ResultCode'] ?? null,
+                'payment_id' => $paymentId, 'result_code' => $callback['ResultCode'] ?? null,
                 'receipt' => preg_match('/^[A-Za-z0-9]{1,32}$/', $receipt) === 1 ? $receipt : null, 'exception' => $e::class,
             ]);
         }

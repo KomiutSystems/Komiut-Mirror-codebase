@@ -10,7 +10,8 @@ use Illuminate\Console\Command;
 /**
  * Registers a boda brand's C2B confirmation URL with Safaricom, so Paybill payments
  * reach us. Riders are shown the Paybill only once this has succeeded for the
- * brand's current shortcode and URL: run it again after rotating the secret.
+ * brand's current shortcode and URL and Pull covers that shortcode (a lost
+ * confirmation is found only by Pull): run it again after rotating the secret.
  */
 class RegisterBodaPaybill extends Command
 {
@@ -45,6 +46,9 @@ class RegisterBodaPaybill extends Command
             return self::FAILURE;
         }
         $payments->recordRegistration($brand, $shortCode);
+        if (! CommissionPayments::pullRegistered($brand, $shortCode)) {
+            $this->warn("{$brand} {$shortCode}: not registered for Pull, so riders are not shown it yet: run boda:pull-paybill --register.");
+        }
 
         return self::SUCCESS;
     }

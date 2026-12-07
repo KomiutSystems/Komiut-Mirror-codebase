@@ -54,7 +54,12 @@ class BookBodaPaybill extends Command
         $result = $payments->bookPaybill($brand, (string) $this->argument('trans_id'), is_numeric($amount) ? (float) $amount : 0.0,
             (string) $this->argument('short_code'), (string) $this->argument('account'), $paidAt, $rider, (bool) $this->option('as-new'));
         if (is_string($result)) {
-            $this->error($result === 'already_kept' ? 'already_kept: Safaricom\'s copy is held, use boda:match-paybill.' : $result);
+            $this->error(match ($result) {
+                'already_kept' => 'already_kept: Safaricom\'s copy is held, use boda:match-paybill.',
+                'within_pull' => 'within_pull: Pull still has it, use boda:ingest-paybill.',
+                'in_log' => 'in_log: its body is kept, use boda:ingest-paybill --from-log.',
+                default => $result,
+            });
 
             return self::FAILURE;
         }

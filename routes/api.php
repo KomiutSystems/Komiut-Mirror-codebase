@@ -359,9 +359,11 @@ Route::group([/* 'middleware'=>['api'] */], function ($router) {
         ->where('nonce', '[a-f0-9]{64}');
 
     // Safaricom's verdict on a boda rider's fee prompt. Same rules as the wallet's:
-    // nonce path, nothing in the body trusted, stkQuery before money moves.
+    // nonce path, nothing in the body trusted, stkQuery before money moves; and
+    // only from Safaricom, as its receipt names the prompt's transaction.
     Route::post('boda/commission/payments/{nonce}/callback', BodaCommissionCallbackController::class)
-        ->where('nonce', '[a-f0-9]{64}');
+        ->where('nonce', '[a-f0-9]{64}')
+        ->middleware('callback.source:safaricom');
 
     // Safaricom's C2B confirmation for a boda brand's own shortcode (riders paying
     // the fee by Paybill). The secret in the path is the proof, as for the float.

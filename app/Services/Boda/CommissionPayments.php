@@ -162,7 +162,20 @@ final class CommissionPayments
         $stk = $set('short_code') && $set('consumer_key') && $set('consumer_secret') && $set('pass_key')
             && self::pullRegistered($brand, (string) $c['short_code']);
 
-        return $stk || self::paybillRegistered($brand);
+        return $stk || self::paybillShown($brand);
+    }
+
+    /**
+     * Whether riders are shown the Paybill: its URL is registered and Pull, with
+     * the app's keys, covers its shortcode, so a confirmation lost is still found.
+     */
+    public static function paybillShown(string $brand): bool
+    {
+        $c = (array) config("boda.commission_payments.brands.{$brand}", []);
+        $code = trim((string) ($c['paybill_short_code'] ?? '')) ?: trim((string) ($c['short_code'] ?? ''));
+
+        return trim((string) ($c['consumer_key'] ?? '')) !== '' && trim((string) ($c['consumer_secret'] ?? '')) !== ''
+            && self::paybillRegistered($brand) && self::pullRegistered($brand, $code);
     }
 
     /**
@@ -178,12 +191,40 @@ final class CommissionPayments
             ->contains(fn ($c): bool => ltrim(trim((string) $c), '0') === $code);
     }
 
-    /** Called once Daraja answers 1000/1001 to registering the shortcode for Pull. */
+    /**
+     * Called once Daraja answers 1000/1001 to registering the shortcode for Pull.
+     * Payments taken on it before its first registration were never pullable: that
+     * window opens a gap (alerted daily until boda:close-pull-gap).
+     */
     public static function recordPullRegistration(string $brand, string $shortCode): void
     {
+        $code = ltrim(trim($shortCode), '0');
+        $before = DB::table('boda_pull_shortcodes')->where('brand', $brand)->get()->first(fn (object $r): bool => ltrim(trim((string) $r->short_code), '0') === $code);
         DB::table('boda_pull_shortcodes')->upsert([[
-            'brand' => $brand, 'short_code' => trim($shortCode), 'registered_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+            'brand' => $brand, 'short_code' => $before->short_code ?? trim($shortCode), 'registered_at' => now(), 'created_at' => now(), 'updated_at' => now(),
         ]], ['brand', 'short_code'], ['registered_at', 'updated_at']);
+        $since = $before?->registered_at === null ? self::takenSince($brand, $code) : null;
+        if ($since !== null && $since->lt(now())) {
+            $row = DB::table('boda_pull_shortcodes')->where('brand', $brand)->where('short_code', $before->short_code ?? trim($shortCode))->first();
+            DB::table('boda_pull_shortcodes')->where('id', $row->id)->update([
+                'gap_from' => $row->gap_from !== null ? Carbon::parse((string) $row->gap_from, 'UTC')->min($since) : $since,
+                'gap_to' => $row->gap_to !== null ? Carbon::parse((string) $row->gap_to, 'UTC')->max(now()) : now(), 'updated_at' => now(),
+            ]);
+            Log::error('boda paybill pull: payments taken before the shortcode was registered for Pull', ['brand' => $brand, 'short_code' => $code]);
+        }
+    }
+
+    /** The earliest payment we know the brand took on this shortcode (kept confirmation or prompt), or null. */
+    public static function takenSince(string $brand, string $shortCode): ?Carbon
+    {
+        $code = ltrim(trim($shortCode), '0');
+        $on = fn ($q) => $q->where('brand', $brand)->whereRaw("ltrim(coalesce(short_code, ''), '0') = ?", [$code]);
+        $times = array_filter([
+            $on(DB::table('boda_paybill_confirmations'))->min(DB::raw('coalesce(paid_at, created_at)')),
+            $on(DB::table('boda_commission_payments'))->min('created_at'),
+        ], fn ($t): bool => $t !== null);
+
+        return $times === [] ? null : min(array_map(fn ($t): Carbon => Carbon::parse((string) $t, 'UTC'), $times));
     }
 
     /**
@@ -394,12 +435,12 @@ final class CommissionPayments
         return self::usableSecret(config("boda.commission_payments.brands.{$brand}.c2b_secret"));
     }
 
-    /** me.commission.paybill: null until the brand's confirmation URL is registered. */
+    /** me.commission.paybill: null until the brand's confirmation URL and Pull are registered. */
     public function paybill(BodaRider $rider): ?array
     {
         $code = $this->paybillShortCode((string) $rider->brand);
 
-        return $code !== null && self::paybillRegistered((string) $rider->brand)
+        return $code !== null && self::paybillShown((string) $rider->brand)
             ? ['business_number' => $code, 'account' => self::account($rider)]
             : null;
     }
@@ -559,8 +600,9 @@ final class CommissionPayments
 
     /**
      * Support: record a payment found on the statement that nothing else can (past
-     * Pull's 48h, not in mpesa_logs), then match it as match-paybill does. The
-     * unique TransID keeps it to one credit; a KP payment lands on its prompt.
+     * Pull's 48h on a Pull-covered code, not in mpesa_logs: both enforced), then
+     * match it as match-paybill does. The unique TransID keeps it to one credit;
+     * a KP payment lands on its prompt.
      *
      * @return BodaCommissionPayment|string
      */
@@ -576,8 +618,15 @@ final class CommissionPayments
         if ($paidAt->gt(now())) {
             return 'future_time';
         }
+        // Safaricom's own copy is still there: boda:ingest-paybill takes it, never typed fields.
+        if ($paidAt->gt(now()->subHours(PaybillPull::MAX_HOURS)) && self::pullRegistered($brand, $shortCode)) {
+            return 'within_pull';
+        }
         if (DB::table('boda_paybill_confirmations')->where('trans_id', $transId)->exists()) {
             return 'already_kept'; // its own copy wins: boda:match-paybill
+        }
+        if (DB::table('mpesa_logs')->where('trans_id', $transId)->where('ip_address', 'like', 'boda-c2b:%')->exists()) {
+            return 'in_log'; // boda:ingest-paybill --from-log
         }
         if (BodaCommissionPayment::where('mpesa_receipt', $transId)->whereNotNull('ledger_id')->exists()) {
             return 'already_credited';
@@ -609,6 +658,10 @@ final class CommissionPayments
      */
     private function route(object $row, ?BodaRider $forRider, bool $asNew = false): string
     {
+        if ($row->payment_id === null && $forRider === null && $row->reason === self::DISMISSED) {
+            // Support decided it: a later copy never undoes that; match-paybill still can.
+            return 'unmatched';
+        }
         if ($row->payment_id === null) {
             $linked = $this->link($row, $forRider, $asNew);
             if (is_string($linked)) {

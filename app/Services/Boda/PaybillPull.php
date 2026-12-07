@@ -28,6 +28,8 @@ use Illuminate\Support\Facades\Log;
  *
  * Each shortcode's pulled_to is where the last fully answered window ended: the
  * next run starts there (at most 48h back), so an outage is pulled once it ends.
+ * A code is pulled only once registered for Pull (unregistered it answers "no
+ * records", never proof), and still 48h after it was last seen in config.
  */
 final class PaybillPull
 {
@@ -48,8 +50,13 @@ final class PaybillPull
     /** @return list<string> brands with a shortcode and consumer keys */
     public function brands(): array
     {
-        return array_values(array_filter(array_map('strval', array_keys((array) config('boda.commission_payments.brands', []))),
-            fn (string $b): bool => $this->payments->c2bClient($b) !== null));
+        return array_values(array_filter($this->allBrands(), fn (string $b): bool => $this->payments->c2bClient($b) !== null));
+    }
+
+    /** @return list<string> every configured brand: one without keys is alerted, never skipped */
+    public function allBrands(): array
+    {
+        return array_map('strval', array_keys((array) config('boda.commission_payments.brands', [])));
     }
 
     /**
@@ -168,7 +175,8 @@ final class PaybillPull
      * Scheduled: replay, then pull each shortcode from where its last fully answered
      * pull ended (never pulled: from its Pull registration), at most 48h back and
      * at least the last $hours. A window past 48h is a gap: alerted daily until
-     * support closes it (boda:close-pull-gap).
+     * support closes it (boda:close-pull-gap). A code not registered for Pull, or a
+     * brand without keys, is never counted pulled: alerted as stale.
      *
      * @param  list<string>|null  $brands
      */
@@ -178,28 +186,42 @@ final class PaybillPull
         $to = now()->subMinutes(self::LAG_MINUTES);
         $floor = now()->subHours(self::MAX_HOURS);
         $trailing = now()->subHours(min(max(1, $hours), self::MAX_HOURS));
-        foreach ($brands ?? $this->brands() as $brand) {
+        foreach ($brands ?? $this->allBrands() as $brand) {
+            $configured = $this->codes($brand);
+            $this->noteConfigured($brand, $configured);
             $state = $this->state($brand);
+            $codes = [...$configured, ...$this->dropped($brand, $configured, $state)];
+            if ($codes === []) {
+                continue;
+            }
             $starts = [];
-            foreach ($this->codes($brand) as $code) {
+            $pullable = [];
+            $unregistered = [];
+            foreach ($codes as $code) {
                 $row = $state->get(self::norm($code));
-                $since = $row?->pulled_to ?? $row?->registered_at;
-                $since = $since !== null ? Carbon::parse((string) $since, 'UTC') : $floor;
+                if ($row?->registered_at === null) {
+                    $unregistered[] = $code;
+
+                    continue;
+                }
+                $since = Carbon::parse((string) ($row->pulled_to ?? $row->registered_at), 'UTC');
                 if ($since->lt($floor)) {
                     $this->openGap($brand, $code, $since, $floor);
                 }
+                $pullable[] = $code;
                 $starts[$code] = $since->max($floor)->min($trailing);
             }
-            $r = $this->pull($brand, $trailing, $to, null, null, $starts);
+            $r = $this->pull($brand, $trailing, $to, null, $pullable, $starts) + ['unregistered' => $unregistered];
+            $r['ok'] = $r['ok'] && $unregistered === [];
             foreach ($r['clean'] as $code) {
                 DB::table('boda_pull_shortcodes')->upsert([[
                     'brand' => $brand, 'short_code' => $state->get(self::norm($code))?->short_code ?? $code, 'pulled_to' => $to, 'created_at' => now(), 'updated_at' => now(),
                 ]], ['brand', 'short_code'], ['pulled_to', 'updated_at']);
             }
-            $failing = array_values(array_diff($this->codes($brand), $r['clean']));
+            $failing = array_values(array_diff($codes, $r['clean']));
             if ($failing !== []) {
                 Log::warning('boda paybill pull: Safaricom did not answer', ['brand' => $brand, 'short_codes' => $failing]);
-                $this->alertStale($brand, $failing, $state);
+                $this->alertStale($brand, $failing, $state, $unregistered);
             }
             // Open gaps are re-alerted daily until support closes them.
             foreach ($this->state($brand)->whereNotNull('gap_from') as $row) {
@@ -209,6 +231,57 @@ final class PaybillPull
         }
 
         return $result;
+    }
+
+    /** @param  list<string>  $codes  configured now */
+    private function noteConfigured(string $brand, array $codes): void
+    {
+        $state = $this->state($brand);
+        $rows = array_map(fn (string $c): array => ['brand' => $brand, 'short_code' => $state->get(self::norm($c))?->short_code ?? $c,
+            'last_configured_at' => now(), 'created_at' => now(), 'updated_at' => now()], $codes);
+        if ($rows !== []) {
+            DB::table('boda_pull_shortcodes')->upsert($rows, ['brand', 'short_code'], ['last_configured_at', 'updated_at']);
+        }
+    }
+
+    /**
+     * Codes no longer configured whose last 48h in config are not fully pulled
+     * yet: payments there may still be lost confirmations (kept as wrong_shortcode).
+     * One Pull can't finish (never registered, or past 48h) opens a gap instead.
+     *
+     * @param  list<string>  $configured
+     * @param  Collection<string, object>  $state
+     * @return list<string>
+     */
+    private function dropped(string $brand, array $configured, Collection $state): array
+    {
+        $now = array_map(self::norm(...), $configured);
+        $out = [];
+        foreach ($state as $norm => $row) {
+            $last = $row->last_configured_at ?? $row->registered_at;
+            if (in_array((string) $norm, $now, true) || $last === null) {
+                continue;
+            }
+            $until = Carbon::parse((string) $last, 'UTC')->addHours(self::MAX_HOURS);
+            if ($row->pulled_to !== null && Carbon::parse((string) $row->pulled_to, 'UTC')->gte($until)) {
+                continue;
+            }
+            // Never registered, or past what Safaricom keeps: Pull can't finish it.
+            if ($row->registered_at === null || now()->subHours(self::MAX_HOURS)->gte($until)) {
+                $since = $row->registered_at === null ? CommissionPayments::takenSince($brand, (string) $row->short_code)
+                    : Carbon::parse((string) ($row->pulled_to ?? $row->registered_at), 'UTC');
+                if ($since !== null && $since->lt($until)) {
+                    $this->openGap($brand, (string) $row->short_code, $since, $until);
+                }
+                // Done with it: the gap (if any) stands for what Pull never covered.
+                DB::table('boda_pull_shortcodes')->where('id', $row->id)->update(['pulled_to' => $until, 'updated_at' => now()]);
+
+                continue;
+            }
+            $out[] = (string) $row->short_code;
+        }
+
+        return $out;
     }
 
     /** @return Collection<string, object> keyed by shortcode without leading zeros */
@@ -243,12 +316,19 @@ final class PaybillPull
     }
 
     /**
-     * Every account on the brand's registered Paybill: its live URL receives them all
-     * anyway. A prompt shortcode not C2B-registered here may be shared: BR/KP only.
+     * Every account on the brand's Paybill once our URL was registered on it (even
+     * under an earlier root or secret): Safaricom delivers them all to us anyway.
+     * A prompt shortcode never C2B-registered here may be shared: BR/KP only.
      */
     private function allAccounts(string $brand, string $code): bool
     {
-        return CommissionPayments::paybillRegistered($brand) && ltrim($code, '0') === ltrim((string) $this->payments->paybillShortCode($brand), '0');
+        $paybill = ltrim((string) $this->payments->paybillShortCode($brand), '0');
+        if ($paybill === '' || ltrim($code, '0') !== $paybill) {
+            return false;
+        }
+
+        return CommissionPayments::paybillRegistered($brand)
+            || DB::table('boda_paybill_registrations')->where('brand', $brand)->pluck('short_code')->contains(fn ($c): bool => ltrim((string) $c, '0') === $paybill);
     }
 
     /**
@@ -436,8 +516,9 @@ final class PaybillPull
      *
      * @param  list<string>  $failing
      * @param  Collection<string, object>  $state
+     * @param  list<string>  $unregistered
      */
-    private function alertStale(string $brand, array $failing, Collection $state): void
+    private function alertStale(string $brand, array $failing, Collection $state, array $unregistered = []): void
     {
         $stale = array_values(array_filter($failing, function (string $code) use ($state): bool {
             $row = $state->get(self::norm($code));
@@ -448,13 +529,15 @@ final class PaybillPull
         if ($stale === []) {
             return;
         }
+        $why = $this->payments->c2bClient($brand) === null ? ' The brand has no Daraja consumer key and secret set, so Pull cannot run.' : '';
+        $why .= array_intersect($stale, $unregistered) !== [] ? ' Not registered for Pull: '.implode(', ', array_intersect($stale, $unregistered)).' (run boda:pull-paybill --register).' : '';
         $this->alert(new PlatformEvent(
             event: 'boda.paybill.pull_stale',
             severity: 'critical',
             class: 'alert',
             title: 'Boda fee Pull failing',
-            summary: "Daraja Pull has not fully answered for {$brand} (".implode(', ', $stale).') for over 2h. It catches up once it answers, up to '.self::MAX_HOURS
-                .'h back (older is alerted as a gap); check Daraja, the error log and boda:pull-paybill --register. An earlier shortcode can be delisted once pulled 48h past its change.',
+            summary: "Daraja Pull has not fully answered for {$brand} (".implode(', ', $stale).') for over 2h.'.$why.' It catches up once it answers, up to '.self::MAX_HOURS
+                .'h back (older is alerted as a gap); check Daraja, the error log and boda:pull-paybill --register.',
             brand: $brand,
             subject: ['type' => 'boda_paybill', 'id' => 'pull_stale'],
             data: ['short_codes' => $stale],

@@ -13,9 +13,9 @@ use Illuminate\Console\Command;
  * pulls each brand's shortcodes and records what we don't hold.
  *
  * One-time ops step per brand: --register --nominated=<the org's Safaricom
- * number>. Until then Pull answers "no records" and a lost confirmation is not
- * found (alerted as boda.paybill.pull_blind once we hold payments in a window),
- * and riders get no M-Pesa prompt on that shortcode.
+ * number>. Until then Pull answers "no records", which is never taken as a quiet
+ * window: the code is alerted as stale, riders get no prompt on it and are not
+ * shown it as the Paybill.
  */
 class PullBodaPaybill extends Command
 {
@@ -29,7 +29,7 @@ class PullBodaPaybill extends Command
 
     public function handle(PaybillPull $pull): int
     {
-        $brands = array_values(array_intersect($pull->brands(), (array) $this->option('brand') ?: $pull->brands()));
+        $brands = array_values(array_intersect($pull->allBrands(), (array) $this->option('brand') ?: $pull->allBrands()));
         if ($this->option('register')) {
             return $this->register($pull, $brands);
         }
@@ -40,7 +40,8 @@ class PullBodaPaybill extends Command
         $ok = true;
         foreach ($r['pulled'] as $brand => $p) {
             $ok = $ok && $p['ok'];
-            $this->line("{$brand}: pulled {$p['pulled']}, missing ".count($p['missing']).($p['unanswered'] !== [] ? ', no answer for '.implode(', ', $p['unanswered']) : ''));
+            $this->line("{$brand}: pulled {$p['pulled']}, missing ".count($p['missing']).($p['unanswered'] !== [] ? ', no answer for '.implode(', ', $p['unanswered']) : '')
+                .($p['unregistered'] !== [] ? ', not registered for Pull: '.implode(', ', $p['unregistered']) : ''));
             foreach ($p['outcomes'] as $id => $outcome) {
                 $this->line("  {$id}: {$outcome}");
             }
@@ -63,6 +64,14 @@ class PullBodaPaybill extends Command
         $ok = true;
         foreach ($brands as $brand) {
             $client = app(CommissionPayments::class)->c2bClient($brand);
+            if ($client === null) {
+                if ($pull->codes($brand) !== []) {
+                    $this->error("{$brand}: no Daraja consumer key and secret.");
+                    $ok = false;
+                }
+
+                continue;
+            }
             foreach ($pull->codes($brand) as $code) {
                 $reg = $client->registerPull($code, $nominated, $callback);
                 $answer = is_array($reg) ? (string) ($reg['ResponseCode'] ?? $reg['errorCode'] ?? '') : '';
