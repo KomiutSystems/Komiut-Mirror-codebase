@@ -4,6 +4,7 @@ namespace App\Http\Controllers\APIs;
 
 use App\Http\Controllers\Controller;
 use App\Services\Billing\InvoiceService;
+use App\Support\Http\CallbackBody;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 
@@ -48,10 +49,24 @@ class BillingMpesaController extends Controller
      */
     public function confirmation(Request $request, InvoiceService $service)
     {
-        $reference = $request->input('BillRefNumber', $request->input('bill_ref_number'));
-        $amount = (float) $request->input('TransAmount', $request->input('amount', 0));
-        $receipt = $request->input('TransID', $request->input('receipt'));
-        $phone = $request->input('MSISDN', $request->input('phone'));
+        // The body only, and no query string at all: input() fills a missing key from the query (see CallbackBody).
+        $body = CallbackBody::fields($request);
+        $reference = $body['BillRefNumber'] ?? $body['bill_ref_number'] ?? null;
+        $amount = $body['TransAmount'] ?? $body['amount'] ?? null;
+        $receipt = $body['TransID'] ?? $body['receipt'] ?? null;
+        $phone = $body['MSISDN'] ?? $body['phone'] ?? null;
+
+        if (CallbackBody::hasQuery($request)
+            || ! CallbackBody::carries(['r' => $reference, 'a' => $amount, 't' => $receipt], ['r', 'a', 't'])) {
+            Log::warning('billing C2B: post is not a C2B confirmation body, not recorded', [
+                'receipt' => is_scalar($receipt) ? mb_substr((string) $receipt, 0, 32) : null,
+                'query' => CallbackBody::hasQuery($request),
+            ]);
+
+            return response()->json(['ResultCode' => 0, 'ResultDesc' => 'Received']);
+        }
+        [$reference, $amount, $receipt] = [(string) $reference, (float) $amount, (string) $receipt];
+        $phone = is_scalar($phone) ? (string) $phone : null;
 
         $invoice = $service->matchByReference($reference);
         if (! $invoice) {
@@ -68,7 +83,7 @@ class BillingMpesaController extends Controller
             'method' => 'mpesa',
             'mpesa_receipt' => $receipt,
             'phone' => $phone,
-            'raw' => $request->all(),
+            'raw' => $body,
         ]);
 
         return response()->json(['ResultCode' => 0, 'ResultDesc' => 'Confirmed']);

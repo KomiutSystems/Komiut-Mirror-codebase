@@ -7,8 +7,10 @@ use App\Models\MpesaLog;
 use App\Models\Vehicle;
 use App\Services\Mpesa\C2bPaymentRecorder;
 use App\Services\Super\Money\PaymentReconciliationAlerter;
+use App\Support\Http\CallbackBody;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Context;
+use Illuminate\Support\Facades\Log;
 
 class NCBARestPaymentsController extends Controller
 {
@@ -30,13 +32,23 @@ class NCBARestPaymentsController extends Controller
      */
     public function restMpesaPayments(Request $request)
     {
-        $fields = $request->all();
+        // The body only (see CallbackBody): Safaricom's addresses may post here too.
+        $fields = CallbackBody::fields($request);
 
         $mpesaLog = new MpesaLog;
         $mpesaLog->log = json_encode($fields);
         $mpesaLog->ip_address = $request->getClientIp();
-        $mpesaLog->trans_id = (string) ($fields['TransID'] ?? '');
+        $mpesaLog->trans_id = CallbackBody::transId($fields) ?? '';
         $mpesaLog->save();
+
+        if (CallbackBody::hasQuery($request) || ! CallbackBody::carries($fields, ['TransID', 'TransAmount', 'BusinessShortCode'])) {
+            Log::warning('ncba rest: post is not a C2B confirmation body, not recorded', [
+                'trans_id' => CallbackBody::transId($fields),
+                'query' => CallbackBody::hasQuery($request),
+            ]);
+
+            return '{"ResultCode":1, "ResultDesc":"Rejected", "ThirdPartyTransID": 1}';
+        }
 
         if ((float) ($fields['TransAmount'] ?? 0) <= 0) {
             return '{"ResultCode":1, "ResultDesc":"Invalid amount", "ThirdPartyTransID": 1}';
@@ -71,7 +83,14 @@ class NCBARestPaymentsController extends Controller
 
     public function restMpesaNewPayments(Request $request)
     {
-        return $this->savePayments($request);
+        // The body only, never the query (see CallbackBody).
+        if (CallbackBody::hasQuery($request)) {
+            Log::warning('ncba rest: post carries a query string, not recorded', ['trans_id' => CallbackBody::transId(CallbackBody::fields($request))]);
+
+            return '{"ResultCode":1, "ResultDesc":"Rejected"}';
+        }
+
+        return $this->savePayments(CallbackBody::fields($request));
     }
 
     /**
@@ -96,8 +115,8 @@ class NCBARestPaymentsController extends Controller
 
     /**
      * The endpoint named in NCBA's own integration letter
-     * (POST /api/rest/mpesa/confirmation_new). $request is a Request on the REST
-     * path or a stdClass (decoded from XML) on the SOAP path — both are just
+     * (POST /api/rest/mpesa/confirmation_new). $request is the body array on the REST
+     * path (never the query) or a stdClass (decoded from XML) on the SOAP path — both are just
      * property bags here, so they are normalised to an array up front. Previously
      * this logged json_encode($request) directly: Symfony's Request only exposes
      * its data through protected ParameterBag properties, so that call silently

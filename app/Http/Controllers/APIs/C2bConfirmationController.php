@@ -11,6 +11,7 @@ use App\Services\Mpesa\C2bPaymentRecorder;
 use App\Services\Mpesa\VehicleByShortCode;
 use App\Services\Super\Money\PaymentReconciliationAlerter;
 use App\Services\Wallet\WalletFloat;
+use App\Support\Http\CallbackBody;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Context;
@@ -82,7 +83,8 @@ class C2bConfirmationController extends Controller
 
     public function confirmation(Request $request, string $id): Response
     {
-        $fields = $request->all();
+        // The body only: all() would fill a missing key from the query string (see CallbackBody).
+        $fields = CallbackBody::fields($request);
 
         // Logged BEFORE anything else, and outside the try: a payment we failed
         // to parse must still leave a trace with its raw body, because that trace
@@ -91,12 +93,24 @@ class C2bConfirmationController extends Controller
         // actually started arriving here.
         try {
             MpesaLog::create([
-                'trans_id' => (string) ($fields['TransID'] ?? ''),
+                'trans_id' => CallbackBody::transId($fields) ?? '',
                 'log' => json_encode($fields),
                 'ip_address' => $request->getClientIp(),
             ]);
         } catch (\Throwable $e) {
             Log::error('c2b confirmation: could not write MpesaLog', ['error' => $e->getMessage()]);
+        }
+
+        // A query string, or a body without its own TransID, TransAmount and BusinessShortCode, is
+        // not a C2B confirmation: kept in mpesa_logs above, recorded nowhere, still acked.
+        if (CallbackBody::hasQuery($request) || ! CallbackBody::carries($fields, ['TransID', 'TransAmount', 'BusinessShortCode'])) {
+            Log::warning('c2b confirmation: post is not a C2B confirmation body, not recorded', [
+                'setting_id' => $id,
+                'trans_id' => CallbackBody::transId($fields),
+                'query' => CallbackBody::hasQuery($request),
+            ]);
+
+            return $this->ack(['C2BPaymentConfirmationResult' => 'Success']);
         }
 
         $fields['MpesaSettingId'] = ctype_digit($id) ? (int) $id : null;

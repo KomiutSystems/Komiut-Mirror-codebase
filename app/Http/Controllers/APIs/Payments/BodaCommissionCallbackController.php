@@ -21,7 +21,8 @@ class BodaCommissionCallbackController extends Controller
 
     public function __invoke(Request $request, string $nonce): JsonResponse
     {
-        $callback = (array) $request->input('Body.stkCallback', []);
+        // The JSON body only, never a query string merged into it.
+        $callback = (array) $request->json('Body.stkCallback', []);
         try {
             if ($this->payments->applyCallback($nonce, $callback) === null) {
                 Log::warning('boda commission callback: unknown nonce', ['result_code' => $callback['ResultCode'] ?? null]);
