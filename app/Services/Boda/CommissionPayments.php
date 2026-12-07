@@ -959,6 +959,13 @@ final class CommissionPayments
         if ($updated > 0) {
             $this->announce($payment->refresh());
         }
+        // Another transaction was adopted as its receipt meanwhile: this one is a second payment.
+        $held = $payment->refresh()->mpesa_receipt;
+        if ($held !== null && $held !== $receipt) {
+            $this->keepOtherReceipt($payment, $receipt, $items, $callback);
+
+            return;
+        }
         // Its own transaction kept unlinked (e.g. without a time) is this payment's confirmation.
         if ($payment->refresh()->mpesa_receipt === $receipt) {
             $row = DB::table('boda_paybill_confirmations')->where('trans_id', strtoupper($receipt))->whereNull('payment_id')

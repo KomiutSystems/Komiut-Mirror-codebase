@@ -2064,4 +2064,28 @@ final class CommissionPaymentsTest extends QueueTestCase
         $this->assertSame([$p->id, null], $this->kept('TLNOTIME'));
         $this->assertSame(1, BodaRiderLedgerEntry::where('kind', 'commission_payment')->count());
     }
+
+    #[Test]
+    public function a_late_callback_racing_an_adoption_keeps_its_receipt_as_a_second_payment(): void
+    {
+        $rider = $this->makeRider();
+        $this->owe($rider, 100);
+        $p = BodaCommissionPayment::findOrFail($this->pay($rider, 60)->assertStatus(202)->json('payment.id'));
+        $this->travel(3)->minutes();
+        $this->artisan('boda:settle-commission-payments')->assertSuccessful();
+        $this->assertSame(['completed', null], [$p->refresh()->status, $p->mpesa_receipt]);
+
+        // A KP payment is adopted as its receipt right after the callback loaded the row (the controller's id lookup aside).
+        $once = false;
+        BodaCommissionPayment::retrieved(function (BodaCommissionPayment $m) use ($p, &$once): void {
+            if (! $once && (int) $m->id === (int) $p->id && array_key_exists('rail_reference', $m->getAttributes())) {
+                $once = true;
+                DB::table('boda_commission_payments')->where('id', $p->id)->update(['mpesa_receipt' => 'TLADOPTED']);
+            }
+        });
+        $this->daraja($p, '0', 'TLRACED');
+        $this->assertSame([null, 'second_payment'], $this->kept('TLRACED'));
+        $this->assertTrue($this->alerted('TLRACED'));
+        $this->assertSame('TLADOPTED', $p->refresh()->mpesa_receipt);
+    }
 }
