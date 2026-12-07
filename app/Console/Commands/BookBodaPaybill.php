@@ -57,8 +57,7 @@ class BookBodaPaybill extends Command
         if (is_string($result)) {
             $this->error(match ($result) {
                 'already_kept' => 'already_kept: Safaricom\'s copy is held, use boda:match-paybill.',
-                'prompt_receipt_unknown' => CommissionPayments::blockedMessage($payments->blockingPrompts($brand, (string) $this->argument('account'),
-                    (string) $this->argument('short_code'), $rider?->id)),
+                'prompt_receipt_unknown' => CommissionPayments::blockedMessage($payments->blocking()),
                 'in_log' => 'in_log: its body is kept, use boda:ingest-paybill --from-log.',
                 default => $result,
             });

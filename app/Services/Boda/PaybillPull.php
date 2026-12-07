@@ -153,8 +153,12 @@ final class PaybillPull
                 DB::table('boda_pull_shortcodes')->where('brand', $brand)->whereNotNull('blind_at')
                     ->whereRaw("ltrim(short_code, '0') = ?", [self::norm($code)])->update(['blind_at' => null, 'updated_at' => now()]);
             }
+            // Still blind (a window holding nothing proves nothing): never counted pulled, so pulled_to stays before the blind spell.
+            $counted = $complete && ! self::blind($brand, $code);
+            // Safaricom's copy of a TransID support booked by hand: compared (and alerted if it differs), never recorded again.
+            $this->checkBookings($code, $this->payments($rows, false));
             if ($rows === []) {
-                if ($complete) {
+                if ($counted) {
                     $out['clean'][] = $code;
                 }
 
@@ -163,7 +167,7 @@ final class PaybillPull
             $payments = $this->payments($rows, ! $this->allAccounts($brand, $code));
             $out['pulled'] += count($payments);
             if ($payments === []) {
-                if ($complete) {
+                if ($counted) {
                     $out['clean'][] = $code;
                 }
 
@@ -191,7 +195,7 @@ final class PaybillPull
                 $out['outcomes'][$transId] = $this->record($brand, $code, $transId, $row, $utc);
                 $clean = $clean && $out['outcomes'][$transId] !== 'failed';
             }
-            if ($clean && $complete) {
+            if ($clean && $counted) {
                 $out['clean'][] = $code;
             }
         }
@@ -525,6 +529,42 @@ final class PaybillPull
         return null;
     }
 
+    /**
+     * @param  array<string, mixed>  $row
+     * @return array<string, string>
+     */
+    private static function fields(string $code, string $transId, array $row, ?\DateTimeInterface $when): array
+    {
+        return [
+            'TransactionType' => (string) ($row['transactiontype'] ?? ''), 'TransID' => $transId,
+            'TransTime' => $when?->format('YmdHis') ?? '', 'TransAmount' => (string) $row['amount'],
+            'BusinessShortCode' => $code, 'BillRefNumber' => (string) ($row['billreference'] ?? ''),
+            'MSISDN' => (string) ($row['msisdn'] ?? ''), 'Source' => 'daraja-pull',
+        ];
+    }
+
+    /**
+     * Pull's rows (any account) for TransIDs support booked by hand: each is
+     * compared with the booking. A live C2B is compared as it is kept.
+     *
+     * @param  array<string, array<string, mixed>>  $payments
+     */
+    private function checkBookings(string $code, array $payments): void
+    {
+        if ($payments === []) {
+            return;
+        }
+        $booked = DB::table('boda_paybill_confirmations')->whereIn('trans_id', array_map('strval', array_keys($payments)))
+            ->whereRaw("payload->>'Source' = 'support'")->get();
+        foreach ($booked as $k) {
+            try {
+                $this->payments->checkBooked($k, self::fields($code, (string) $k->trans_id, $payments[(string) $k->trans_id], null));
+            } catch (\Throwable $e) {
+                Log::error('boda paybill pull: comparing a support booking failed', ['trans_id' => $k->trans_id, 'exception' => $e::class]);
+            }
+        }
+    }
+
     /** @param  array<string, mixed>  $row */
     private function record(string $brand, string $code, string $transId, array $row, ?bool $utc): string
     {
@@ -535,12 +575,7 @@ final class PaybillPull
         }
         $when = $utc === null ? null : PullTransactionImporter::wallClock((string) ($row['trxdate'] ?? ''), $utc);
         try {
-            return $this->payments->recordPaybill($brand, [
-                'TransactionType' => (string) ($row['transactiontype'] ?? ''), 'TransID' => $transId,
-                'TransTime' => $when?->format('YmdHis') ?? '', 'TransAmount' => (string) $row['amount'],
-                'BusinessShortCode' => $code, 'BillRefNumber' => (string) ($row['billreference'] ?? ''),
-                'MSISDN' => (string) ($row['msisdn'] ?? ''), 'Source' => 'daraja-pull',
-            ]);
+            return $this->payments->recordPaybill($brand, self::fields($code, $transId, $row, $when));
         } catch (\Throwable $e) {
             Log::error('boda paybill pull: recording failed', ['brand' => $brand, 'trans_id' => $transId, 'exception' => $e::class]);
 

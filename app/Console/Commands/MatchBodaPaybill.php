@@ -32,9 +32,7 @@ class MatchBodaPaybill extends Command
         if (is_string($result)) {
             $this->error(match ($result) {
                 'statement_unchecked' => 'statement_unchecked: neither its URL nor its shortcode proves the money reached us. Find it on the M-Pesa statement, then pass --statement-checked.',
-                'prompt_receipt_unknown' => CommissionPayments::blockedMessage(($row = DB::table('boda_paybill_confirmations')
-                    ->where('trans_id', strtoupper(trim((string) $this->argument('trans_id'))))->first()) === null ? []
-                    : $payments->blockingPrompts((string) $rider->brand, (string) $row->account, $row->short_code, (int) $rider->id)),
+                'prompt_receipt_unknown' => CommissionPayments::blockedMessage($payments->blocking()),
                 default => $result,
             });
 
