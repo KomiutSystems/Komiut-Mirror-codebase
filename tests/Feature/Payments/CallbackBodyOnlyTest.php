@@ -194,6 +194,9 @@ final class CallbackBodyOnlyTest extends QueueTestCase
         $this->assertSame(0, InvoicePayment::withoutGlobalScopes()->count());
         $this->assertSame([], $this->alerted(), "another paybill's money is not ours to chase");
 
+        $this->fromSafaricom($url.'?x=1', ['TransID' => 'BILLS00006'] + $body)->assertOk();
+        $this->assertSame([], $this->alerted(), 'refused for its query, but paid to another paybill: still not ours');
+
         config(['services.billing.short_code' => ' 600900 ']);
         $this->fromSafaricom($url, ['TransID' => 'BILLS00005', 'BusinessShortCode' => '600900'] + $body)->assertOk()->assertSee('Confirmed');
         $this->assertTrue(InvoicePayment::withoutGlobalScopes()->where('mpesa_receipt', 'BILLS00005')->exists());
@@ -209,7 +212,7 @@ final class CallbackBodyOnlyTest extends QueueTestCase
     /** @return list<string> TransIDs the console was told about */
     private function alerted(): array
     {
-        return PlatformNotification::where('event', 'payment.callback.refused_body')->get()
+        return PlatformNotification::where('event', 'payment.confirmation.refused_body')->get()
             ->flatMap(fn (PlatformNotification $n): array => (array) ($n->data['sampleRefs'] ?? []))->values()->all();
     }
 

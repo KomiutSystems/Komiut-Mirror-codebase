@@ -14,8 +14,8 @@ use Illuminate\Support\Facades\Log;
  * Unauthenticated C2B endpoints Safaricom posts to when a SACCO pays a billing
  * invoice. The invoice is matched by `BillRefNumber` = `invoice_number`.
  *
- * C2B payloads carry no signature, so the defence is layered in InvoiceService,
- * not here: receipt dedupe (unique `mpesa_receipt`), an amount clamp (balance
+ * C2B payloads carry no signature. Here: body only, no query string, and only money
+ * paid to the billing Paybill (services.billing.short_code). In InvoiceService: receipt dedupe (unique `mpesa_receipt`), an amount clamp (balance
  * never goes negative), and the payload never sets status directly — we record
  * the payment and recompute from the sum of payments. This mirrors the STK
  * hardening that closed the forged-callback free-ride hole.
@@ -44,6 +44,7 @@ class BillingMpesaController extends Controller
      *
      * @bodyParam BillRefNumber string required The invoice number paid. Example: INV-1-202608
      * @bodyParam TransAmount number required Amount paid in KES. Example: 800
+     * @bodyParam BusinessShortCode string required The billing Paybill. Example: 600900
      * @bodyParam TransID string required M-Pesa receipt (deduped). Example: QGH12ABCD
      * @bodyParam MSISDN string Payer phone number. Example: 254700111222
      */
@@ -56,21 +57,28 @@ class BillingMpesaController extends Controller
         $receipt = $body['TransID'] ?? $body['receipt'] ?? null;
         $phone = $body['MSISDN'] ?? $body['phone'] ?? null;
 
-        if (CallbackBody::hasQuery($request)
-            || ! CallbackBody::carries(['r' => $reference, 'a' => $amount, 't' => $receipt], ['r', 'a', 't'])) {
-            $ids = ['TransID' => $receipt, 'TransAmount' => $amount];
-            Log::warning('billing C2B: post is not a C2B confirmation body, not recorded', [
-                'query' => CallbackBody::hasQuery($request),
-            ] + CallbackBody::ids($ids));
-            CallbackBody::alertRefused($ids);
-
-            return response()->json(['ResultCode' => 0, 'ResultDesc' => 'Received']);
-        }
         // Any Daraja tenant can point its own paybill's confirmations here: only money paid to ours settles an invoice.
         $ours = trim((string) config('services.billing.short_code'));
         $code = $body['BusinessShortCode'] ?? null;
+        $otherPaybill = is_scalar($code) && trim((string) $code) !== '' && trim((string) $code) !== $ours;
+        $ids = ['TransID' => $receipt, 'TransAmount' => $amount, 'BusinessShortCode' => $code];
+        $invoiceRef = is_scalar($reference) ? mb_substr((string) $reference, 0, 40) : null;
+
+        if (CallbackBody::hasQuery($request)
+            || ! CallbackBody::carries(['r' => $reference, 'a' => $amount, 't' => $receipt], ['r', 'a', 't'])) {
+            Log::warning('billing C2B: post is not a C2B confirmation body, not recorded', [
+                'query' => CallbackBody::hasQuery($request), 'invoice' => $invoiceRef,
+            ] + CallbackBody::ids($ids));
+            if (! $otherPaybill) {
+                CallbackBody::alertRefused($ids);
+            }
+
+            return response()->json(['ResultCode' => 0, 'ResultDesc' => 'Received']);
+        }
         if ($ours === '' || ! is_scalar($code) || trim((string) $code) !== $ours) {
-            Log::warning('billing C2B: confirmation is not for the billing paybill, not recorded', CallbackBody::ids($body));
+            Log::log($ours === '' ? 'error' : 'warning', $ours === ''
+                ? 'billing C2B: BILLING_MPESA_SHORT_CODE is not set, confirmation not recorded'
+                : 'billing C2B: confirmation is not for the billing paybill, not recorded', ['invoice' => $invoiceRef] + CallbackBody::ids($ids));
 
             return response()->json(['ResultCode' => 0, 'ResultDesc' => 'Received']);
         }

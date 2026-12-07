@@ -10,7 +10,8 @@ use Illuminate\Support\Facades\Cache;
 use Throwable;
 
 /**
- * Event 3 — payment.reconciliation.failed.
+ * Event 3 — payment.reconciliation.failed (and payment.confirmation.refused_body,
+ * a callback refused for a query string or missing fields, aggregated apart).
  *
  * Every M-Pesa callback that can't be matched to a booking (or a vehicle, on the
  * C2B path) is a payment we received but can't attribute. Rather than one alert
@@ -56,7 +57,7 @@ final class PaymentReconciliationAlerter
 
     private function emit(?string $brand, string $ref, float $amount, bool $refused): void
     {
-        $event = $refused ? 'payment.callback.refused_body' : 'payment.reconciliation.failed';
+        $event = $refused ? 'payment.confirmation.refused_body' : 'payment.reconciliation.failed';
         $key = ($refused ? 'super:money:refused_body:' : 'super:money:recon_fail:').($brand ?? '_');
 
         /** @var array{count:int,amount:float,refs:array<int,string>} $state */
