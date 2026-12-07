@@ -2566,7 +2566,9 @@ final class CommissionPaymentsTest extends QueueTestCase
         $this->assertSame(['2026-12-06T07:15:00+00:00', '2026-12-08T09:00:00+00:00'],
             [Carbon::parse((string) $gap->gap_from, 'UTC')->toIso8601String(), Carbon::parse((string) $gap->gap_to, 'UTC')->toIso8601String()]);
         $this->assertTrue(PlatformAlert::where('dedupe_key', 'boda.paybill.pull_gap:testing:600000')->exists());
-        // Once support closes it, it stays closed.
+        // Its end is still ahead: nobody can have checked that yet. Once past, support closes it and it stays closed.
+        $this->artisan('boda:close-pull-gap', ['brand' => 'testing', 'short_code' => '600000', '--checked-to' => $this->gapTo('600000')])->assertExitCode(2);
+        $this->travelTo(Carbon::parse($this->gapTo('600000'))->addMinute());
         $this->artisan('boda:close-pull-gap', ['brand' => 'testing', 'short_code' => '600000', '--checked-to' => $this->gapTo('600000')])->assertSuccessful();
         $this->travel(1)->hours();
         $this->artisan('boda:pull-paybill')->assertSuccessful();
@@ -3115,8 +3117,14 @@ final class CommissionPaymentsTest extends QueueTestCase
         $this->artisan('boda:pull-paybill')->assertFailed();
         $close = fn (array $o) => $this->artisan('boda:close-pull-gap', ['brand' => 'testing', 'short_code' => '4123456'] + $o);
 
-        // Support checked what the alert said: the gap narrows to what grew since, still open.
+        // Only the alert's own timestamps: a bare (zone-less) time, a relative one or a future one changes nothing.
         $close([])->assertExitCode(2);
+        $close(['--checked-to' => Carbon::parse($alerted)->setTimezone('Africa/Nairobi')->format('Y-m-d H:i:s')])->assertExitCode(2);
+        $close(['--checked-to' => 'now'])->assertExitCode(2);
+        $close(['--checked-to' => now()->addHour()->toIso8601String()])->assertExitCode(2);
+        $this->assertSame([$from->toIso8601String(), Carbon::parse($alerted)->addHours(11)->toIso8601String()],
+            [Carbon::parse((string) DB::table('boda_pull_shortcodes')->value('gap_from'), 'UTC')->toIso8601String(), $this->gapTo('4123456')]);
+        // Support checked what the alert said: the gap narrows to what grew since, still open.
         $close(['--checked-to' => $alerted])->expectsOutputToContain('narrowed')->assertFailed();
         $gap = DB::table('boda_pull_shortcodes')->first();
         $this->assertSame([$alerted, Carbon::parse($alerted)->addHours(11)->toIso8601String()],

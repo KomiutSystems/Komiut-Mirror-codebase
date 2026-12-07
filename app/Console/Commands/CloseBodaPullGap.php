@@ -25,8 +25,8 @@ class CloseBodaPullGap extends Command
     {
         $to = $this->time('checked-to');
         $from = $this->option('checked-from') !== null ? $this->time('checked-from') : null;
-        if ($to === null || ($this->option('checked-from') !== null && $from === null)) {
-            $this->error('--checked-to (and --checked-from, if given): the window you checked, ISO 8601 as the alert gives it.');
+        if ($to === null || ($this->option('checked-from') !== null && $from === null) || $to->gt(now())) {
+            $this->error('--checked-to (and --checked-from, if given): the window you checked, copied from the alert (ISO 8601 with its offset, e.g. 2026-12-06T07:15:00+00:00), never in the future.');
 
             return self::INVALID;
         }
@@ -51,8 +51,9 @@ class CloseBodaPullGap extends Command
 
     private function time(string $option): ?Carbon
     {
+        // The alert's form only, offset included: a bare time could be read in the wrong zone, and "now" parses too.
         $raw = trim((string) $this->option($option));
-        if ($raw === '') {
+        if (preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:?\d{2})$/', $raw) !== 1) {
             return null;
         }
         try {
