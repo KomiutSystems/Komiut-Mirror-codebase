@@ -179,15 +179,29 @@ final class RoutingState
     }
 
     /** @param array<string, mixed> $value */
-    public function cacheRoute(string $key, array $value): void
+    public function cacheRoute(string $key, array $value, ?int $seconds = null): void
     {
-        $this->safely(function () use ($key, $value): void {
-            $ttl = max(1, (int) config('routing.route_cache_seconds', 600));
+        $this->safely(function () use ($key, $value, $seconds): void {
+            $ttl = max(1, $seconds ?? (int) config('routing.route_cache_seconds', 600));
             $json = json_encode($value, JSON_THROW_ON_ERROR);
             if ($this->inMemory()) {
                 $this->put($key, $json, $ttl);
             } else {
                 $this->redis->command('boda_fast', 'SET', $key, $json, 'EX', $ttl);
+            }
+        });
+    }
+
+    /** Restarts a cached route's TTL. */
+    public function touchRoute(string $key, int $seconds): void
+    {
+        $this->safely(function () use ($key, $seconds): void {
+            if ($this->inMemory()) {
+                if (isset($this->memory[$key])) {
+                    $this->memory[$key]['expires'] = now()->timestamp + max(1, $seconds);
+                }
+            } else {
+                $this->redis->command('boda_fast', 'EXPIRE', $key, max(1, $seconds));
             }
         });
     }

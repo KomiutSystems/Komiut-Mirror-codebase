@@ -10,6 +10,9 @@ use Illuminate\Support\Facades\Log;
 
 final class ResilientRouter implements Router
 {
+    /** A straight-line answer forced by an outage is kept this long: quote to request, not the whole route TTL. */
+    private const OUTAGE_SECONDS = 120;
+
     public function __construct(
         private readonly OsrmRouter $osrm,
         private readonly EstimateRouter $estimate,
@@ -32,25 +35,37 @@ final class ResilientRouter implements Router
             $cached = $value === null ? null : new RouteResult(...$value);
             if ($cached instanceof RouteResult && $cached->source === 'road' && $this->snapAllowed($cached->snapM)) {
                 $this->state->record('route', ['road' => 1]);
+                if ($withGeometry) {
+                    // A quote: its request should still find this, so the window starts now.
+                    $this->state->touchRoute($key, $this->cacheSeconds());
+                }
 
                 return $this->present($cached, $from, $to, $withGeometry);
+            }
+            if ($cached instanceof RouteResult && $cached->source === 'estimate') {
+                // Priced on the straight line moments ago: the request prices the same.
+                return $this->fallback($from, $to, 'estimate_cached');
             }
         } catch (\Throwable) {
             // A cache outage must not turn a usable route into a failed request.
         }
 
         if (! $this->state->acquire()) {
-            return $this->fallback($from, $to);
+            return $this->remember($key, $this->fallback($from, $to), self::OUTAGE_SECONDS, $withGeometry);
         }
 
         try {
             $route = $this->osrm->route($from, $to, true);
         } catch (\Throwable $error) {
-            return $this->fallback($from, $to, $this->failed($error), $this->healthyResponse($error));
+            $outcome = $this->failed($error);
+            $fallback = $this->fallback($from, $to, $outcome, $this->healthyResponse($error));
+
+            // NoRoute/NoSegment answer the same next time; an outage may not.
+            return $this->remember($key, $fallback, $this->healthyResponse($error) ? $this->cacheSeconds() : self::OUTAGE_SECONDS, $withGeometry);
         }
 
         if (! $this->snapAllowed($route->snapM)) {
-            return $this->fallback($from, $to, 'snap_rejected', true);
+            return $this->remember($key, $this->fallback($from, $to, 'snap_rejected', true), $this->cacheSeconds(), $withGeometry);
         }
 
         try {
@@ -123,6 +138,25 @@ final class ResilientRouter implements Router
     {
         // Trail matching is introduced with Phase 3C.
         return null;
+    }
+
+    /** A quote's straight-line answer is kept for its trip, so the request prices what the quote showed. */
+    private function remember(string $key, RouteResult $estimate, int $seconds, bool $quote): RouteResult
+    {
+        if (! $quote) {
+            return $estimate;
+        }
+        try {
+            $this->state->cacheRoute($key, get_object_vars($estimate), $seconds);
+        } catch (\Throwable) {
+        }
+
+        return $estimate;
+    }
+
+    private function cacheSeconds(): int
+    {
+        return max(1, (int) config('routing.route_cache_seconds', 600));
     }
 
     private function fallback(Point $from, Point $to, string $outcome = 'estimate', bool $success = false): RouteResult

@@ -4,11 +4,10 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Routing;
 
-use App\Enums\Boda\RideClass;
-use App\Services\Boda\Pricing;
+use App\Models\Boda\BodaRider;
 use App\Services\Geo\GeoDistance;
-use App\Services\Routing\OsrmRouter;
 use App\Services\Routing\Point;
+use App\Services\Routing\Polyline;
 use App\Services\Routing\Router;
 use App\Services\Routing\RoutingState;
 use Illuminate\Support\Facades\Cache;
@@ -144,18 +143,78 @@ final class RoadQuoteTest extends QueueTestCase
     }
 
     #[Test]
-    public function of_two_roads_the_shorter_is_priced(): void
+    public function of_two_roads_the_shorter_is_priced_and_drawn(): void
     {
         $body = $this->osrmRouteBody(20.8, 1500, 5);
         $shorter = $body['routes'][0];
         $shorter['distance'] = 15300;
         $shorter['duration'] = 1900;
+        $shorter['geometry'] = Polyline::encode([new Point(-1.2864, 36.825), new Point(-1.2990, 36.7900), new Point(-1.3193, 36.7112)]);
         $body['routes'][] = $shorter;
         $this->fakeOsrm(['*/route/v1/driving/*' => Http::response($body)]);
+        $over = ['dropoff_latitude' => -1.3193, 'dropoff_longitude' => 36.7112];
 
-        $route = app(OsrmRouter::class)->route(new Point(-1.2864, 36.825), new Point(-1.3200, 36.7100));
-        $this->assertEqualsWithDelta(15.3, $route->distanceKm, 0.0001);
-        $this->assertSame(1900, $route->engineSeconds);
-        $this->assertNotNull(app(Pricing::class)->roadFare($route, 'testing', RideClass::Boda));
+        $r = $this->quote($over)->assertJsonPath('route.distance_m', 15300);
+        $this->assertSame(15.3, (float) $r->json('distance_km'));
+        $this->assertSame(Polyline::encode(Polyline::simplify(Polyline::decode($shorter['geometry']))), $r->json('route.polyline'));
+        $this->assertNotSame(Polyline::encode(Polyline::simplify(Polyline::decode($body['routes'][0]['geometry']))), $r->json('route.polyline'));
+    }
+
+    #[Test]
+    public function a_quote_on_the_straight_line_during_an_outage_is_what_its_request_prices_after_recovery(): void
+    {
+        $this->fakeOsrm(['*/route/v1/driving/*' => Http::sequence()->push([], 503)->whenEmpty(Http::response($this->osrmRouteBody(4.56789, 9876, 5)))]);
+        $this->riderNearPickup(0.4);
+        $q = $this->quote()->assertJsonPath('route', null);
+        $this->assertSame($this->straightKm(), (float) $q->json('distance_km'));
+
+        $r = $this->boda()->request($this->makePassenger(), $this->trip(), (float) $q->json('fare'));
+        $this->assertTrue($r->ok, json_encode($r->body));
+        $this->assertSame($this->straightKm(), (float) $r->ride->distance_km);
+        Http::assertSentCount(1);
+
+        // Two minutes on, the road is priced again.
+        $this->travel(121)->seconds();
+        $this->quote()->assertJsonPath('distance_km', 4.6);
+    }
+
+    #[Test]
+    public function a_trip_the_router_cannot_snap_is_asked_once(): void
+    {
+        $this->fakeOsrmRoute(4.56789, 9876, 900);
+        $this->riderNearPickup(0.4);
+        $fare = (float) $this->quote()->assertJsonPath('route', null)->json('fare');
+
+        $this->assertTrue($this->boda()->request($this->makePassenger(), $this->trip(), $fare)->ok);
+        Http::assertSentCount(1);
+    }
+
+    #[Test]
+    public function each_quote_restarts_the_window_its_request_has(): void
+    {
+        $this->fakeOsrm(['*/route/v1/driving/*' => Http::sequence()->push($this->osrmRouteBody(4.56789, 9876, 5))->whenEmpty(Http::response([], 503))]);
+        $this->riderNearPickup(0.4);
+        $this->quote();
+        $this->travel(500)->seconds();
+        $fare = (float) $this->quote()->assertJsonPath('distance_km', 4.6)->json('fare');
+        $this->travel(500)->seconds();
+        $this->onlineNearPickup(BodaRider::firstOrFail(), 0.4);
+
+        $r = $this->boda()->request($this->makePassenger(), $this->trip(), $fare);
+        $this->assertTrue($r->ok, json_encode($r->body));
+        $this->assertSame(4.6, (float) $r->ride->distance_km);
+        Http::assertSentCount(1);
+    }
+
+    #[Test]
+    public function the_cap_holds_on_the_request_too(): void
+    {
+        $this->fakeOsrmRoute(500.0, 9876, 5);
+        $this->riderNearPickup(0.4);
+        $q = $this->quote();
+
+        $r = $this->boda()->request($this->makePassenger(), $this->trip(), (float) $q->json('fare'));
+        $this->assertTrue($r->ok, json_encode($r->body));
+        $this->assertSame((float) $q->json('distance_km'), (float) $r->ride->distance_km);
     }
 }

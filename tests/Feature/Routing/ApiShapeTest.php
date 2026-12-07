@@ -299,6 +299,8 @@ final class ApiShapeTest extends QueueTestCase
     #[Test]
     public function the_phase_one_a_api_paths_make_no_http_calls_beyond_the_quotes_one_route(): void
     {
+        // Road pricing on: the request must take the quote's road from the cache, not ask again.
+        config(['boda.fare_distance' => 'road']);
         $rider = $this->riderNearPickup(0.4);
         $passenger = $this->makePassenger();
         Sanctum::actingAs($passenger);
