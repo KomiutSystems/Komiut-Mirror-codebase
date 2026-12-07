@@ -10,9 +10,10 @@ use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
 
 /**
- * Support: a fee payment on the statement that no tool can find (past Pull's 48h,
- * not in mpesa_logs). Kept as reason "manual" with what support read, then matched
- * like boda:match-paybill: credited at most once per TransID, a KP payment on its prompt.
+ * Support: a fee payment on the statement we do not hold. Never gated on Pull:
+ * refused only when Safaricom's own copy is kept (row or body) or it is credited.
+ * Kept as reason "manual" with what support read, then matched like
+ * boda:match-paybill: credited at most once per TransID, a KP payment on its prompt.
  */
 class BookBodaPaybill extends Command
 {
@@ -22,7 +23,7 @@ class BookBodaPaybill extends Command
         {--as-new : book it as a new Paybill payment, never onto a prompt (as match-paybill --as-new)}
         {--statement-checked : required: the transaction is on the M-Pesa statement as given}';
 
-    protected $description = 'Record and credit one boda fee payment found on the statement that Pull and the kept bodies cannot supply';
+    protected $description = 'Record and credit one boda fee payment found on the statement that we do not hold';
 
     public function handle(CommissionPayments $payments): int
     {
@@ -56,7 +57,8 @@ class BookBodaPaybill extends Command
         if (is_string($result)) {
             $this->error(match ($result) {
                 'already_kept' => 'already_kept: Safaricom\'s copy is held, use boda:match-paybill.',
-                'within_pull' => 'within_pull: Pull still has it, use boda:ingest-paybill (book once it answers without it).',
+                'prompt_receipt_unknown' => CommissionPayments::blockedMessage($payments->blockingPrompts($brand, (string) $this->argument('account'),
+                    (string) $this->argument('short_code'), $rider?->id)),
                 'in_log' => 'in_log: its body is kept, use boda:ingest-paybill --from-log.',
                 default => $result,
             });

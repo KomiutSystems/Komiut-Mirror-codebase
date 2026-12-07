@@ -7,6 +7,7 @@ namespace App\Console\Commands;
 use App\Models\Boda\BodaRider;
 use App\Services\Boda\CommissionPayments;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
 
 /** Support: credit an unmatched Paybill payment (wrong account typed) to the rider who made it. */
 class MatchBodaPaybill extends Command
@@ -29,9 +30,13 @@ class MatchBodaPaybill extends Command
         $result = $payments->matchPaybill((string) $this->argument('trans_id'), $rider, (bool) $this->option('as-new'), (bool) $this->option('any-shortcode'),
             (bool) $this->option('statement-checked'));
         if (is_string($result)) {
-            $this->error($result === 'statement_unchecked'
-                ? 'statement_unchecked: neither its URL nor its shortcode proves the money reached us. Find it on the M-Pesa statement, then pass --statement-checked.'
-                : $result);
+            $this->error(match ($result) {
+                'statement_unchecked' => 'statement_unchecked: neither its URL nor its shortcode proves the money reached us. Find it on the M-Pesa statement, then pass --statement-checked.',
+                'prompt_receipt_unknown' => CommissionPayments::blockedMessage(($row = DB::table('boda_paybill_confirmations')
+                    ->where('trans_id', strtoupper(trim((string) $this->argument('trans_id'))))->first()) === null ? []
+                    : $payments->blockingPrompts((string) $rider->brand, (string) $row->account, $row->short_code, (int) $rider->id)),
+                default => $result,
+            });
 
             return self::FAILURE;
         }

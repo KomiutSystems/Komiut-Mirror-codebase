@@ -39,9 +39,6 @@ final class CommissionPayments
      */
     private const FINAL_QUERY_CODES = ['1032', '1', '2001'];
 
-    /** Prompts past the lookback asked per recovery run (each at most daily unless it holds a receipt). */
-    private const PAST_LOOKBACK_ASKS = 20;
-
     /** Seconds one recovery run may spend asking Daraja; the next run carries on. */
     private const RECOVERY_BUDGET_SECONDS = 40;
 
@@ -66,8 +63,14 @@ final class CommissionPayments
     /** Past the lookback holding a callback receipt Daraja never confirmed: still asked about, support alerted. */
     private const UNVERIFIED_RECEIPT = 'unverified_receipt';
 
-    /** Past the lookback without one stkQuery answer: never closed unasked, still asked about. */
+    /** Prompts past the lookback asked per recovery run: one never asked (e.g. after an outage) once, one holding a receipt. */
+    private const PAST_LOOKBACK_ASKS = 20;
+
+    /** Past the lookback without a final stkQuery answer: left open, no longer asked. */
     private const UNANSWERED = 'unanswered';
+
+    /** Support found no KP<id> transaction on the statement (boda:settle-payment --unpaid). A later KP<id> C2B still settles it. */
+    private const STATEMENT_UNPAID = 'statement_unpaid';
 
     /** What the app may show as failure; anything internal reads as other. */
     private const PUBLIC_FAILURES = ['cancelled', 'not_enough_money', 'wrong_pin', 'phone_busy', 'other'];
@@ -593,7 +596,7 @@ final class CommissionPayments
 
             return null;
         }
-        DB::table('boda_paybill_confirmations')->insertOrIgnore([
+        $inserted = DB::table('boda_paybill_confirmations')->insertOrIgnore([
             'brand' => $brand, 'reason' => $reason, 'trans_id' => $transId,
             'account' => mb_substr(trim((string) ($fields['BillRefNumber'] ?? '')), 0, 64),
             'amount_cents' => max(0, CommissionPolicy::cents((float) ($fields['TransAmount'] ?? 0))),
@@ -612,8 +615,48 @@ final class CommissionPayments
             // The account is often a phone number or ID: support reads it from the table.
             Log::warning('boda paybill: payment kept for support', ['brand' => $brand, 'trans_id' => $transId, 'reason' => $reason]);
         }
+        $row = DB::table('boda_paybill_confirmations')->where('trans_id', $transId)->first();
+        if ($inserted === 0 && $row !== null && ($fields['Source'] ?? null) !== 'support') {
+            $this->checkBooked($row, $fields);
+        }
 
-        return DB::table('boda_paybill_confirmations')->where('trans_id', $transId)->first();
+        return $row;
+    }
+
+    /**
+     * Safaricom's copy of a TransID support booked by hand: the typed copy was
+     * kept (and maybe credited) first, so any difference is alerted, never silent.
+     *
+     * @param  array<string, mixed>  $fields
+     */
+    private function checkBooked(object $row, array $fields): void
+    {
+        if ((json_decode((string) $row->payload, true)['Source'] ?? null) !== 'support') {
+            return;
+        }
+        $norm = fn ($v): string => strtoupper((string) preg_replace('/[^A-Za-z0-9]/', '', (string) $v));
+        $differs = array_keys(array_filter([
+            'amount' => (int) $row->amount_cents !== max(0, CommissionPolicy::cents((float) ($fields['TransAmount'] ?? 0))),
+            'short_code' => ltrim(trim((string) $row->short_code), '0') !== ltrim(trim((string) ($fields['BusinessShortCode'] ?? '')), '0'),
+            'account' => $norm($row->account) !== $norm(mb_substr(trim((string) ($fields['BillRefNumber'] ?? '')), 0, 64)),
+        ]));
+        if ($differs === []) {
+            return;
+        }
+        Log::error('boda paybill: the Safaricom copy differs from the one support booked', ['trans_id' => $row->trans_id, 'fields' => $differs]);
+        $this->alert(new PlatformEvent(
+            event: 'boda.paybill.booked_mismatch',
+            severity: 'critical',
+            class: 'alert',
+            title: 'Boda fee payment booked wrong',
+            summary: "M-Pesa {$row->trans_id} was booked by support with a different ".implode(', ', $differs).' than Safaricom later confirmed'
+                .($row->payment_id !== null ? " (payment {$row->payment_id})" : '').'. Check the statement and correct the rider ledger.',
+            brand: (string) $row->brand !== '' ? (string) $row->brand : null,
+            subject: ['type' => 'boda_paybill', 'id' => (string) $row->trans_id],
+            data: ['trans_id' => (string) $row->trans_id, 'fields' => $differs, 'payment_id' => $row->payment_id],
+            dedupeKey: 'boda.paybill.booked_mismatch:'.$row->trans_id,
+            windowMinutes: 1440,
+        ));
     }
 
     /**
@@ -657,8 +700,7 @@ final class CommissionPayments
             $asNew = $asNew || (int) $own->rider_id === (int) $rider->id;
             $own = null;
         }
-        if ($asNew && $own !== null && ($own->ledger_id === null || $own->mpesa_receipt === null || $own->mpesa_receipt === (string) $row->trans_id)) {
-            // Until the prompt is settled on another receipt, this may be that very transaction.
+        if ($this->kpRefused($row, $brand, $rider, $asNew)) {
             return 'prompt_receipt_unknown';
         }
         if ((string) $row->brand !== $brand) {
@@ -681,10 +723,10 @@ final class CommissionPayments
     }
 
     /**
-     * Support: record a payment found on the statement that nothing else can (past
-     * Pull's 48h on a Pull-covered code, not in mpesa_logs: both enforced), then
-     * match it as match-paybill does. The unique TransID keeps it to one credit;
-     * a KP payment lands on its prompt.
+     * Support: record a payment found on the statement (statement checked), then
+     * match it as match-paybill does. Never gated on Pull's health: only refused
+     * when Safaricom's own copy is held (kept row, kept body) or it is credited.
+     * The unique TransID keeps it to one credit; a KP payment lands on its prompt.
      *
      * @return BodaCommissionPayment|string
      */
@@ -694,27 +736,14 @@ final class CommissionPayments
         if (preg_match('/^[A-Z0-9]{1,32}$/', $transId) !== 1 || CommissionPolicy::cents($amount) <= 0) {
             return 'invalid';
         }
-        // A code dropped from config that Pull still knows (its gaps are booked here) is the brand's too.
+        // A code dropped from config the brand once had (its Pull row records it) is the brand's too.
         $code = ltrim(trim($shortCode), '0');
         $listed = in_array($code, $this->paybillShortCodes($brand), true);
-        $pull = DB::table('boda_pull_shortcodes')->where('brand', $brand)->get()->first(fn (object $r): bool => ltrim(trim((string) $r->short_code), '0') === $code);
-        if (! $listed && $pull === null) {
+        if (! $listed && ! DB::table('boda_pull_shortcodes')->where('brand', $brand)->whereRaw("ltrim(short_code, '0') = ?", [$code])->exists()) {
             return 'other_shortcode';
         }
         if ($paidAt->gt(now())) {
             return 'future_time';
-        }
-        // Safaricom's own copy is still there: boda:ingest-paybill takes it, never typed fields. Only while
-        // ingest can: Pull registered under the current app, answering, not blind, and keeping this account.
-        // Never for a window Pull never covered (before the code's registration, an open gap), nor once
-        // ingest-paybill asked Pull for this TransID over its time and Pull answered without it.
-        $unpullable = ($pull?->registered_at !== null && $paidAt->lt(Carbon::parse((string) $pull->registered_at, 'UTC')))
-            || ($pull?->gap_from !== null && $paidAt->betweenIncluded(Carbon::parse((string) $pull->gap_from, 'UTC'), Carbon::parse((string) $pull->gap_to, 'UTC')));
-        $healthy = self::pullCovered($pull, $brand) && $pull->blind_at === null && $pull->pulled_to !== null
-            && Carbon::parse((string) $pull->pulled_to, 'UTC')->gte(now()->subHours(PaybillPull::STALE_HOURS));
-        if ($paidAt->gt(now()->subHours(PaybillPull::MAX_HOURS)) && $healthy && ! $unpullable
-            && app(PaybillPull::class)->records($brand, $shortCode, $account) && ! PaybillPull::missed($brand, $transId, $shortCode, $paidAt)) {
-            return 'within_pull';
         }
         if (DB::table('boda_paybill_confirmations')->where('trans_id', $transId)->exists()) {
             return 'already_kept'; // its own copy wins: boda:match-paybill
@@ -732,6 +761,11 @@ final class CommissionPayments
         }
         if ($rider === null || (string) $rider->brand !== $brand) {
             return 'no_rider';
+        }
+        // Refused before anything is kept, so a mistyped booking leaves no row behind.
+        if ($this->kpRefused((object) ['trans_id' => $transId, 'account' => trim($account), 'amount_cents' => CommissionPolicy::cents($amount), 'short_code' => trim($shortCode)],
+            $brand, $rider, $asNew)) {
+            return 'prompt_receipt_unknown';
         }
         $row = $this->keep($brand, [
             'TransactionType' => 'Pay Bill', 'TransID' => $transId, 'TransTime' => $paidAt->copy()->setTimezone('Africa/Nairobi')->format('YmdHis'),
@@ -882,6 +916,71 @@ final class CommissionPayments
 
         return $paidAt->betweenIncluded($p->created_at->copy()->subMinutes($slack), $p->created_at->copy()->addSeconds(self::promptSeconds())->addMinutes($slack))
             ? $p : null;
+    }
+
+    /**
+     * Whether a KP<id> row must not be booked apart from a prompt: as new while
+     * its own prompt's transaction is unknown or is this one; or, landing on no
+     * prompt (as new, or not its amount), while any prompt it could belong to is
+     * unknown (an amount or id typed wrong), whatever the amount.
+     */
+    private function kpRefused(object $row, string $brand, BodaRider $rider, bool $asNew): bool
+    {
+        $own = $this->ownPrompt($row, $brand);
+        if ($own !== null && $own->failure === self::DUPLICATE) {
+            $asNew = $asNew || (int) $own->rider_id === (int) $rider->id;
+            $own = null;
+        }
+        if ($asNew && $own !== null && ($own->ledger_id === null || $own->mpesa_receipt === null || $own->mpesa_receipt === (string) $row->trans_id)) {
+            return true;
+        }
+
+        return ($asNew || $own === null) && $this->unknownPrompts($row, $brand, (int) $rider->id) !== [];
+    }
+
+    /**
+     * For a KP<id> row: prompts on its shortcode, of the rider credited or the one
+     * the id names, whose own transaction is unknown: settled without a receipt,
+     * or open with no final answer. Empty for any other account.
+     *
+     * @return list<int>
+     */
+    private function unknownPrompts(object $row, string $brand, ?int $riderId): array
+    {
+        $id = self::paymentIdFromAccount((string) $row->account);
+        if ($id === null) {
+            return [];
+        }
+        $riders = array_values(array_unique(array_filter([(int) $riderId,
+            (int) BodaCommissionPayment::whereKey($id)->where('brand', $brand)->value('rider_id')])));
+
+        return BodaCommissionPayment::where('brand', $brand)->where('via', BodaCommissionPayment::STK)->whereIn('rider_id', $riders)
+            ->whereRaw("ltrim(coalesce(short_code, ''), '0') = ?", [ltrim(trim((string) $row->short_code), '0')])->whereNull('mpesa_receipt')
+            ->where(fn (Builder $q) => $q->whereNotNull('ledger_id')
+                ->orWhere(fn (Builder $q) => $q->whereIn('status', [BodaCommissionPayment::PENDING, BodaCommissionPayment::TIMED_OUT])->whereNull('answered_at')))
+            ->orderBy('id')->pluck('id')->map(fn ($v): int => (int) $v)->all();
+    }
+
+    /**
+     * Support's view of why a KP<id> booking is refused: the prompts whose own
+     * transaction must be found (booked onto them) or closed first.
+     *
+     * @return list<int>
+     */
+    public function blockingPrompts(string $brand, string $account, ?string $shortCode, ?int $riderId): array
+    {
+        return $this->unknownPrompts((object) ['account' => $account, 'short_code' => $shortCode], $brand, $riderId);
+    }
+
+    /**
+     * Support's message for a refused KP<id> booking.
+     *
+     * @param  list<int>  $ids
+     */
+    public static function blockedMessage(array $ids): string
+    {
+        return 'prompt_receipt_unknown: prompt(s) '.($ids === [] ? '?' : implode(', ', $ids)).' on that shortcode have no known transaction, so this may be one of theirs. '
+            .'Find the KP<id> payment of each on the statement and book it (it lands on its prompt), or close one not there with boda:settle-payment <id> --unpaid --statement-checked; then retry.';
     }
 
     /**
@@ -1195,6 +1294,15 @@ final class CommissionPayments
 
             return;
         }
+        $other = $held === null ? BodaCommissionPayment::where('mpesa_receipt', $receipt)->whereKeyNot($payment->id)->first() : null;
+        if ($other !== null && $other->ledger_id !== null && $payment->ledger_id !== null) {
+            // Settled receipt-less here and its own transaction credited again on another payment.
+            Log::error('boda commission: one M-Pesa transaction credited on two payments', ['payment_id' => $payment->id, 'other_id' => $other->id]);
+            $this->alertPayment($payment, 'boda.payment.double_credit', 'critical', 'Boda fee payment credited twice',
+                "its own transaction {$receipt} is also credited as payment {$other->id}. Reverse one in the rider's ledger.", ['other_payment_id' => (int) $other->id, 'receipt' => $receipt]);
+
+            return;
+        }
         // Its own transaction kept unlinked (e.g. without a time) is this payment's confirmation.
         if ($payment->refresh()->mpesa_receipt === $receipt) {
             $row = DB::table('boda_paybill_confirmations')->where('trans_id', strtoupper($receipt))->whereNull('payment_id')
@@ -1367,10 +1475,11 @@ final class CommissionPayments
 
     /**
      * Pending past the prompt's life: timed_out, which still means "may yet settle".
-     * A send no callback can claim (no checkout) closes as unconfirmed and support
-     * hears. Past the lookback a prompt closes only once Daraja has answered about
-     * it; one never answered, or holding a receipt never confirmed, is marked,
-     * alerted and still asked about. A KP<id> C2B still settles any of them.
+     * A send no callback can claim (no checkout) is marked unconfirmed and support
+     * hears. A prompt closes unpaid only on a final stkQuery code (never on Pull);
+     * past the lookback one without it, or holding a receipt never confirmed, is
+     * marked and alerted (asked again only if it holds a receipt). A KP<id> C2B
+     * still settles any of them.
      * Run after recover(), so nothing closes before it was last asked.
      */
     public function expire(): int
@@ -1393,11 +1502,11 @@ final class CommissionPayments
         return $n;
     }
 
-    /** Sends whose push answer was lost and no callback can name: closed for support, never as a plain failure. */
+    /** Sends whose push answer was lost and no callback can name: left open (timed out), marked for support. */
     private function closeUnconfirmed(): void
     {
         $ids = BodaCommissionPayment::where('via', BodaCommissionPayment::STK)->whereNull('ledger_id')->whereNull('mpesa_receipt')->whereNull('rail_reference')
-            ->whereIn('status', [BodaCommissionPayment::PENDING, BodaCommissionPayment::TIMED_OUT])
+            ->whereIn('status', [BodaCommissionPayment::PENDING, BodaCommissionPayment::TIMED_OUT])->whereNull('failure')
             ->where('created_at', '<', now()->subMinutes(self::unclaimedMinutes()))->orderBy('id')->limit(500)->pluck('id');
         foreach ($ids as $id) {
             $kept = DB::table('boda_paybill_confirmations')->whereNull('payment_id')->whereRaw('upper(account) like ?', ['%'.$id])->get()
@@ -1406,8 +1515,8 @@ final class CommissionPayments
                 continue; // its own C2B is still being routed: recovery lands it
             }
             if (BodaCommissionPayment::whereKey($id)->whereNull('ledger_id')->whereNull('mpesa_receipt')->whereNull('rail_reference')
-                ->whereIn('status', [BodaCommissionPayment::PENDING, BodaCommissionPayment::TIMED_OUT])
-                ->update(['status' => BodaCommissionPayment::FAILED, 'failure' => self::UNCONFIRMED]) > 0) {
+                ->whereIn('status', [BodaCommissionPayment::PENDING, BodaCommissionPayment::TIMED_OUT])->whereNull('failure')
+                ->update(['status' => BodaCommissionPayment::TIMED_OUT, 'failure' => self::UNCONFIRMED]) > 0) {
                 $p = BodaCommissionPayment::findOrFail($id);
                 $this->announce($p);
                 $code = trim((string) $p->short_code);
@@ -1418,7 +1527,7 @@ final class CommissionPayments
                     .($pulled ? 'The hourly Pull finds it if paid (then boda:match-paybill <TransID> '.$p->rider_id.' if kept). Else' : "Pull does not cover shortcode {$code}, so nothing will find it:")
                     .' check the statement for account '.self::promptAccount($p)
                     .($kept->isEmpty() ? '' : ' (kept: '.$kept->pluck('trans_id')->implode(', ').')').": boda:ingest-paybill {$p->brand} <TransID> --short-code={$code} within 48h"
-                    .' then boda:match-paybill <TransID> '.$p->rider_id.', else boda:book-paybill.',
+                    .' then boda:match-paybill <TransID> '.$p->rider_id.', else boda:book-paybill; not there: boda:settle-payment '.$p->id.' --unpaid --statement-checked.',
                     ['kept_trans_ids' => $kept->pluck('trans_id')->values()->all()]);
             }
         }
@@ -1439,8 +1548,8 @@ final class CommissionPayments
                 $p = BodaCommissionPayment::findOrFail($id);
                 Log::error('boda commission: a callback receipt never confirmed by Daraja past the lookback', ['payment_id' => $p->id]);
                 $this->alertPayment($p, 'boda.payment.unverified_receipt', 'critical', 'Boda fee payment not confirmed',
-                    "M-Pesa called back paid ({$p->mpesa_receipt}) but stkQuery never confirmed it in ".self::lookbackHours().'h. Still asked hourly, and Pull settles it once it returns that transaction. '
-                    ."Check Daraja credentials and the statement: if {$p->mpesa_receipt} is there, boda:ingest-paybill {$p->brand} {$p->mpesa_receipt} within 48h of payment, else boda:book-paybill.",
+                    "M-Pesa called back paid ({$p->mpesa_receipt}) but stkQuery never confirmed it in ".self::lookbackHours().'h; still asked hourly. '
+                    ."Check the statement: if {$p->mpesa_receipt} is there, boda:book-paybill (or boda:settle-payment {$p->id}); if not, leave it.",
                     ['receipt' => $p->mpesa_receipt]);
             }
         }
@@ -1458,50 +1567,19 @@ final class CommissionPayments
                     'M-Pesa refused this prompt and it is closed past the '.self::lookbackHours().'h lookback. If the statement shows it paid: boda:settle-payment, or boda:book-paybill.', []);
             }
         }
-        // Daraja answered a non-final code (1037, 1019, 4999 ...) and Pull, authenticated, covered the prompt's
-        // window without a KP<id> transaction: not paid. Closed quietly; a later KP<id> C2B still settles it.
-        foreach ($open()->whereNull('answered_at')->whereNotNull('query_code')->where('query_code', '<>', '0')->orderBy('id')->limit(500)->get() as $p) {
-            if ($this->pullProvesUnpaid($p) && BodaCommissionPayment::whereKey($p->id)->whereNull('ledger_id')->whereNull('mpesa_receipt')->whereNull('answered_at')
-                ->whereIn('status', [BodaCommissionPayment::PENDING, BodaCommissionPayment::TIMED_OUT])
-                ->update(['status' => BodaCommissionPayment::FAILED, 'failure' => 'other']) > 0) {
-                Log::info('boda commission: prompt closed past the lookback, Pull shows it unpaid', ['payment_id' => $p->id]);
-                $this->announce($p->refresh());
-            }
-        }
-        // No final answer (scheduler or credentials down, or only "still processing"): never closed, still asked (daily).
+        // No final stkQuery answer (non-final code, none at all): never closed, no longer asked; support decides.
         $marked = [];
         foreach ($open()->whereNull('answered_at')->whereNull('failure')->orderBy('id')->limit(500)->pluck('id') as $id) {
             if (BodaCommissionPayment::whereKey($id)->whereNull('ledger_id')->whereNull('mpesa_receipt')->whereNull('answered_at')->whereNull('failure')
                 ->update(['failure' => self::UNANSWERED]) > 0) {
                 $p = BodaCommissionPayment::findOrFail($id);
-                Log::warning('boda commission: no stkQuery answer past the lookback, still asking', ['payment_id' => $p->id]);
+                Log::warning('boda commission: no final stkQuery answer past the lookback, left open', ['payment_id' => $p->id]);
                 $marked[(string) $p->brand][] = (int) $p->id;
             }
         }
         foreach ($marked as $brand => $ids) {
             $this->alertUnanswered((string) $brand, $ids);
         }
-    }
-
-    /**
-     * Pull (authenticated) cleanly covered the prompt's whole window on its own
-     * shortcode, under the current keys, and no KP<id> transaction is kept.
-     */
-    private function pullProvesUnpaid(BodaCommissionPayment $p): bool
-    {
-        $code = ltrim(trim((string) $p->short_code), '0');
-        $row = DB::table('boda_pull_shortcodes')->where('brand', (string) $p->brand)->get()->first(fn (object $r): bool => ltrim(trim((string) $r->short_code), '0') === $code);
-        $slack = self::PROMPT_WINDOW_SLACK_MINUTES;
-        $from = $p->created_at->copy()->subMinutes($slack);
-        $to = $p->created_at->copy()->addSeconds(self::promptSeconds())->addMinutes($slack);
-        if ($code === '' || ! self::pullCovered($row, (string) $p->brand) || $row->blind_at !== null || $row->pulled_to === null
-            || Carbon::parse((string) $row->registered_at, 'UTC')->gt($from) || Carbon::parse((string) $row->pulled_to, 'UTC')->lt($to)
-            || ($row->gap_from !== null && Carbon::parse((string) $row->gap_from, 'UTC')->lte($to) && Carbon::parse((string) $row->gap_to, 'UTC')->gte($from))) {
-            return false;
-        }
-
-        return ! DB::table('boda_paybill_confirmations')->whereRaw('upper(account) like ?', ['%'.$p->id])->pluck('account')
-            ->contains(fn ($a): bool => self::paymentIdFromAccount((string) $a) === (int) $p->id);
     }
 
     /** @param  list<int>  $ids  newly marked unanswered */
@@ -1514,8 +1592,8 @@ final class CommissionPayments
             severity: 'high',
             class: 'alert',
             title: 'Boda fee prompts never answered',
-            summary: count($ids)." {$brand} fee prompt(s) unanswered by stkQuery in ".self::lookbackHours()."h ({$open} open, e.g. {$ids[0]}); asked daily, closed once Pull shows them unpaid. "
-                .'Check Daraja credentials. One paid on the statement (KP<id>): boda:settle-payment, ingest-paybill (48h) or book-paybill.',
+            summary: count($ids)." {$brand} fee prompt(s) without a final stkQuery answer in ".self::lookbackHours()."h ({$open} open, e.g. {$ids[0]}), left open. "
+                .'Each: boda:settle-payment <id> asks again; paid on the statement (KP<id>): boda:book-paybill; not there: boda:settle-payment <id> --unpaid --statement-checked.',
             brand: $brand,
             subject: ['type' => 'boda_commission_payment', 'id' => 'unanswered'],
             data: ['payment_ids' => array_slice($ids, 0, 50), 'open' => $open],
@@ -1598,8 +1676,8 @@ final class CommissionPayments
             }
         }
 
-        // Past the lookback still asked: a row Daraja never answered about, or one holding a receipt.
-        // Inside the lookback first; past it only a few per run, so dead checkouts never crowd out fresh ones.
+        // Past the lookback a prompt is never re-asked: only one never asked yet (once), or holding a receipt,
+        // a few per run behind fresh ones. The rest are marked and alerted (closePastLookback); support asks.
         $lookback = $now->copy()->subHours(self::lookbackHours());
         $due = fn () => BodaCommissionPayment::whereNull('ledger_id')->where('via', BodaCommissionPayment::STK)->whereNotNull('rail_reference')
             ->where(fn (Builder $q) => $q->whereNull('next_check_at')->orWhere('next_check_at', '<=', $now))
@@ -1610,7 +1688,7 @@ final class CommissionPayments
                 ->orWhere(fn (Builder $q) => $q->whereNotNull('mpesa_receipt')->whereIn('status', [BodaCommissionPayment::FAILED, BodaCommissionPayment::CANCELLED])))
             ->orderByRaw('next_check_at asc nulls first')->orderByDesc('id');
         $rows = $due()->where('created_at', '>=', $lookback)->limit(200)->get()->concat(
-            $due()->where('created_at', '<', $lookback)->where(fn (Builder $q) => $q->whereNull('answered_at')->orWhereNotNull('mpesa_receipt'))
+            $due()->where('created_at', '<', $lookback)->where(fn (Builder $q) => $q->where(fn (Builder $q) => $q->where('checks', 0)->whereNull('query_code'))->orWhereNotNull('mpesa_receipt'))
                 ->limit(self::PAST_LOOKBACK_ASKS)->get());
 
         $started = microtime(true);
@@ -1714,13 +1792,39 @@ final class CommissionPayments
         return in_array($outcome, ['settled', 'closed'], true) ? $payment->refresh() : $outcome;
     }
 
-    /** Ask again in 1, 2, 4 ... minutes, at most hourly; daily once past the lookback without a receipt. */
+    /**
+     * Support: the statement shows no transaction for this prompt's KP<id>. Closes
+     * an open prompt holding no receipt, so its own transaction is no longer
+     * unknown (a KP<id> booking stops being refused for it). Its C2B still settles it.
+     *
+     * @return BodaCommissionPayment|string not_found|not_stk|settled|holds_receipt|not_open
+     */
+    public function closeUnpaid(int $id): BodaCommissionPayment|string
+    {
+        $payment = BodaCommissionPayment::find($id);
+        if ($payment === null || $payment->via !== BodaCommissionPayment::STK) {
+            return $payment === null ? 'not_found' : 'not_stk';
+        }
+        if ($payment->isSettled() || $payment->mpesa_receipt !== null) {
+            return $payment->isSettled() ? 'settled' : 'holds_receipt';
+        }
+        if (BodaCommissionPayment::whereKey($id)->whereNull('ledger_id')->whereNull('mpesa_receipt')
+            ->whereIn('status', [BodaCommissionPayment::PENDING, BodaCommissionPayment::TIMED_OUT])
+            ->update(['status' => BodaCommissionPayment::FAILED, 'failure' => self::STATEMENT_UNPAID]) === 0) {
+            return 'not_open';
+        }
+        Log::info('boda commission: prompt closed by support, not on the statement', ['payment_id' => $id]);
+        $this->announce($payment->refresh());
+
+        return $payment;
+    }
+
+    /** Ask again in 1, 2, 4 ... minutes, at most hourly. */
     private function backOff(BodaCommissionPayment $payment): void
     {
         $checks = (int) $payment->checks + 1;
-        $daily = $payment->mpesa_receipt === null && $payment->created_at?->lt(now()->subHours(self::lookbackHours()));
         BodaCommissionPayment::whereKey($payment->id)->whereNull('ledger_id')
-            ->update(['checks' => min($checks, 1000), 'next_check_at' => $daily ? now()->addDay() : now()->addMinutes(min(2 ** min($checks - 1, 6), 60))]);
+            ->update(['checks' => min($checks, 1000), 'next_check_at' => now()->addMinutes(min(2 ** min($checks - 1, 6), 60))]);
     }
 
     /** The rider's own payment, or null. */

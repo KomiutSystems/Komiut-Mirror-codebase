@@ -122,6 +122,8 @@ class Kernel extends ConsoleKernel
         $schedule->command('boda:pull-paybill')->hourlyAt(25)->withoutOverlapping(30)->onOneServer();
         // Daily re-read of all Safaricom keeps: a window wrongly taken as quiet is read again (idempotent).
         $schedule->command('boda:pull-paybill --hours=48')->dailyAt('04:50')->withoutOverlapping(60)->onOneServer();
+        // Yesterday's fee totals per shortcode for support to tick against the M-Pesa statement, after the 48h pull (04:50 UTC).
+        $schedule->command('boda:fee-reconciliation')->dailyAt('08:15')->timezone('Africa/Nairobi')->withoutOverlapping(30)->onOneServer();
 
         // The float check. Read-only and it repairs nothing: a wallet that is
         // wrong needs a human to decide who is owed what. Exits non-zero on a

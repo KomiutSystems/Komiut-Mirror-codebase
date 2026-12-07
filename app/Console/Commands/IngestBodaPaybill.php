@@ -13,8 +13,8 @@ use Illuminate\Support\Facades\DB;
  * what Safaricom vouches for: found by Daraja Pull (last 48h), or --from-log, the
  * body our own C2B URL kept in mpesa_logs. Then the live path: kept, routed,
  * credited at most once. A row kept without a time is asked for again.
- * --short-code asks one shortcode only (e.g. an earlier one). Older and not in
- * the log: boda:book-paybill, statement checked.
+ * --short-code asks one shortcode only (e.g. an earlier one). Not found, or
+ * Pull not answering: boda:book-paybill, statement checked (never gated on Pull).
  */
 class IngestBodaPaybill extends Command
 {
@@ -54,17 +54,12 @@ class IngestBodaPaybill extends Command
             $hours = min(max(1, (int) $this->option('hours')), PaybillPull::MAX_HOURS);
             $code = trim((string) $this->option('short-code'));
             $codes = $code !== '' ? [$code] : $pull->codes($brand);
-            $from = now()->subHours($hours);
-            $r = $pull->pull($brand, $from, now(), $transId, $codes);
+            $r = $pull->pull($brand, now()->subHours($hours), now(), $transId, $codes);
             $outcome = $r['outcomes'][$transId] ?? ($r['unanswered'] !== [] ? 'no_answer' : ($r['blind'] !== [] ? 'pull_blind' : 'not_found_in_pull'));
-            if (! isset($r['outcomes'][$transId])) {
-                // Pull answered on these codes without it: book-paybill may now take it from the statement.
-                PaybillPull::noteMissed($brand, $transId, array_values(array_diff($codes, $r['unanswered'])), $from, now());
-            }
         }
         $this->line("{$transId}: {$outcome}");
-        if (in_array($outcome, ['not_found_in_pull', 'pull_blind'], true)) {
-            $this->line('Pull answered without it: if the statement shows it, boda:book-paybill ... --statement-checked.');
+        if (in_array($outcome, ['not_found_in_pull', 'pull_blind', 'no_answer'], true)) {
+            $this->line('Pull did not supply it: if the statement shows it, boda:book-paybill ... --statement-checked.');
         }
 
         return in_array($outcome, ['settled', 'duplicate', 'unmatched', 'wrong_shortcode', 'kept'], true) ? self::SUCCESS : self::FAILURE;
