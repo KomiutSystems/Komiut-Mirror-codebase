@@ -12,7 +12,8 @@ use Illuminate\Support\Facades\DB;
  * Support: record one fee payment we never received, by its M-Pesa code. Only
  * what Safaricom vouches for: found by Daraja Pull (last 48h), or --from-log, the
  * body our own C2B URL kept in mpesa_logs. Then the live path: kept, routed,
- * credited at most once. Older and not in the log: book it by hand.
+ * credited at most once. A row kept without a time is asked for again.
+ * Older and not in the log: book it by hand.
  */
 class IngestBodaPaybill extends Command
 {
@@ -27,7 +28,8 @@ class IngestBodaPaybill extends Command
         $brand = (string) $this->argument('brand');
         $transId = strtoupper(trim((string) $this->argument('trans_id')));
         $kept = DB::table('boda_paybill_confirmations')->where('trans_id', $transId)->first();
-        if ($kept !== null) {
+        // Kept without a time and unlinked: asked again, so the time Safaricom gives lets it route.
+        if ($kept !== null && ($kept->paid_at !== null || $kept->payment_id !== null)) {
             $this->info("{$transId} is already kept: ".($kept->payment_id !== null ? "payment {$kept->payment_id}" : "reason {$kept->reason}, see boda:match-paybill"));
 
             return self::SUCCESS;

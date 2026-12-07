@@ -95,6 +95,8 @@ return [
                 'previous_short_codes' => env('KOMIUT_BODA_MPESA_PREVIOUS_SHORT_CODES'),
                 // In the C2B confirmation URL registered with Safaricom. Unset: Paybill is off.
                 'c2b_secret' => env('KOMIUT_BODA_C2B_SECRET'),
+                // Comma-separated earlier C2B secrets: confirmations Safaricom still posts to the old URL route normally.
+                'previous_c2b_secrets' => env('KOMIUT_BODA_C2B_SECRETS_PREVIOUS'),
             ],
             'safiri' => [
                 'short_code' => env('SAFIRI_BODA_MPESA_SHORT_CODE'),
@@ -109,6 +111,8 @@ return [
                 'previous_short_codes' => env('SAFIRI_BODA_MPESA_PREVIOUS_SHORT_CODES'),
                 // In the C2B confirmation URL registered with Safaricom. Unset: Paybill is off.
                 'c2b_secret' => env('SAFIRI_BODA_C2B_SECRET'),
+                // Comma-separated earlier C2B secrets: confirmations Safaricom still posts to the old URL route normally.
+                'previous_c2b_secrets' => env('SAFIRI_BODA_C2B_SECRETS_PREVIOUS'),
             ],
         ],
     ],

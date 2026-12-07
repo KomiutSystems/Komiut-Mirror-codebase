@@ -14,7 +14,8 @@ use Illuminate\Console\Command;
  *
  * One-time ops step per brand: --register --nominated=<the org's Safaricom
  * number>. Until then Pull answers "no records" and a lost confirmation is not
- * found (alerted as boda.paybill.pull_blind once we hold payments in a window).
+ * found (alerted as boda.paybill.pull_blind once we hold payments in a window),
+ * and riders get no M-Pesa prompt on that shortcode.
  */
 class PullBodaPaybill extends Command
 {
@@ -65,8 +66,12 @@ class PullBodaPaybill extends Command
             foreach ($pull->codes($brand) as $code) {
                 $reg = $client->registerPull($code, $nominated, $callback);
                 $answer = is_array($reg) ? (string) ($reg['ResponseCode'] ?? $reg['errorCode'] ?? '') : '';
-                // 1000 registered, 1001 already.
-                $ok = $ok && in_array($answer, ['1000', '1001'], true);
+                // 1000 registered, 1001 already. Prompts on the code need it.
+                $registered = in_array($answer, ['1000', '1001'], true);
+                if ($registered) {
+                    CommissionPayments::recordPullRegistration($brand, $code);
+                }
+                $ok = $ok && $registered;
                 $this->line("{$brand} {$code}: ".(is_array($reg) ? json_encode(array_intersect_key($reg, array_flip(['ResponseCode', 'ResponseStatus', 'ResponseDescription', 'errorCode', 'errorMessage']))) : 'no answer'));
             }
         }

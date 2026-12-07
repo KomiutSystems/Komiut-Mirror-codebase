@@ -11,6 +11,8 @@ use App\Models\Transaction;
 use App\Models\Vehicle;
 use App\Support\Http\MoneyIngestion;
 use Illuminate\Http\Request;
+use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\Test;
@@ -371,5 +373,30 @@ final class CallbackSourcesTest extends QueueTestCase
         $this->postFrom('41.90.12.7', '/api/confirmation/16', $this->confirmation('OPEN000001'))->assertOk();
 
         $this->assertNotNull($this->recorded('OPEN000001'));
+    }
+
+    #[Test]
+    public function a_refused_payment_no_row_could_keep_logs_its_identifiers_never_the_payer(): void
+    {
+        $lines = [];
+        Event::listen(MessageLogged::class, function ($m) use (&$lines): void {
+            $lines[] = $m->message.' '.json_encode($m->context);
+        });
+        RateLimiter::hit('callback-refused:pay:safaricom:196.201.215.9', 3600);
+        for ($i = 0; $i < 20000; $i++) {
+            RateLimiter::hit('callback-refused:pay:safaricom:196.201.215.9', 3600);
+        }
+
+        $body = array_merge($this->confirmation('UKPLOG0001'), ['BillRefNumber' => 'ID 12345678', 'MSISDN' => '254712999888', 'LastName' => 'WANJIKU']);
+        $this->postFrom('196.201.215.9', '/api/confirmation/16', $body)->assertForbidden();
+
+        $this->assertSame(0, RefusedCallback::count());
+        $line = collect($lines)->first(fn (string $l): bool => str_contains($l, 'not from its sender'));
+        $this->assertNotNull($line);
+        $this->assertStringContainsString('UKPLOG0001', $line);
+        $this->assertStringContainsString('100.00', $line);
+        foreach (['254712999888', 'JANE', 'WANJIKU', '12345678'] as $secret) {
+            $this->assertStringNotContainsString($secret, $line);
+        }
     }
 }

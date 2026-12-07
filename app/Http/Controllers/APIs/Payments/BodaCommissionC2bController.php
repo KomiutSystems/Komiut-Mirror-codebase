@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\APIs\Payments;
 
 use App\Http\Controllers\Controller;
+use App\Http\Middleware\CallbackSourceAllowlist;
 use App\Models\MpesaLog;
 use App\Services\Boda\CommissionPayments;
 use App\Services\Platform\PlatformEvent;
@@ -64,7 +65,9 @@ class BodaCommissionC2bController extends Controller
 
         try {
             $outcome = $this->payments->recordPaybill($brand, $fields);
-            $this->payments->noteDelivered($brand, $fields);
+            if ($request->attributes->get(CallbackSourceAllowlist::REPLAY) !== true) {
+                $this->payments->noteDelivered($brand, $fields, $request->getHost().'/'.$request->path());
+            }
             Log::info('boda paybill: confirmation', ['brand' => $brand, 'trans_id' => self::safeTransId($fields), 'outcome' => $outcome]);
         } catch (\Throwable $e) {
             $this->failed($brand, $fields, $e);

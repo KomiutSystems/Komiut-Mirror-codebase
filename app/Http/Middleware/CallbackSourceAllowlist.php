@@ -98,6 +98,34 @@ final class CallbackSourceAllowlist
         }
     }
 
+    /** Payment identifiers a refused body carries, for the log. */
+    private const LOGGED_FIELDS = ['TransID', 'TransAmount', 'TransTime', 'TransactionType', 'BusinessShortCode', 'CheckoutRequestID',
+        'MerchantRequestID', 'MpesaReceiptNumber', 'ResultCode', 'Amount', 'TransactionDate'];
+
+    /** @return array<string, mixed> */
+    private static function identifiers(string $body): array
+    {
+        $out = ['bytes' => strlen($body), 'sha256' => hash('sha256', $body)];
+        $walk = function (mixed $node) use (&$walk, &$out): void {
+            if (! is_array($node)) {
+                return;
+            }
+            if (is_string($node['Name'] ?? null) && in_array($node['Name'], self::LOGGED_FIELDS, true) && is_scalar($node['Value'] ?? null)) {
+                $out[$node['Name']] = mb_substr((string) $node['Value'], 0, 64);
+            }
+            foreach ($node as $key => $value) {
+                if (is_string($key) && in_array($key, self::LOGGED_FIELDS, true) && is_scalar($value)) {
+                    $out[$key] = mb_substr((string) $value, 0, 64);
+                } else {
+                    $walk($value);
+                }
+            }
+        };
+        $walk(json_decode($body, true));
+
+        return $out;
+    }
+
     /** @param  list<string>  $sources */
     private function keep(Request $request, array $sources, string $ip): void
     {
@@ -129,14 +157,14 @@ final class CallbackSourceAllowlist
             report($e);
         }
 
-        // When no row could be kept, the log line carries the body instead, so
-        // the payment can still be rebuilt from it.
+        // When no row could be kept, the log line carries the payment's identifiers
+        // (never the payer's number, name or typed account) so it can be found again.
         Log::warning('payment callback refused: not from its sender', [
             'source' => $source,
             'ip' => $ip,
             'path' => SecretPath::redact($request->path()),
             'refused_callback_id' => $refused?->id,
-            'body' => $refused === null ? mb_strcut($body, 0, 4096) : null,
+            'payment' => $refused === null ? self::identifiers($body) : null,
         ]);
 
         try {

@@ -8,6 +8,7 @@ use App\Enums\Boda\RideClass;
 use App\Models\Boda\BodaRide;
 use App\Models\Boda\BodaRider;
 use App\Models\Boda\BodaRiderLedgerEntry;
+use App\Services\Boda\CommissionPayments;
 use App\Services\Boda\CommissionPolicy;
 use App\Services\Boda\RiderLedger;
 use App\Services\Boda\Tariffs;
@@ -39,6 +40,7 @@ final class CommissionDaysTest extends QueueTestCase
         config(['boda.commission_cap_enabled' => true, 'boda.commission_payments.brands.testing' => [
             'short_code' => '4123456', 'consumer_key' => 'ck', 'consumer_secret' => 'cs', 'pass_key' => 'pk',
         ]]);
+        CommissionPayments::recordPullRegistration('testing', '4123456');
         app(Tariffs::class)->update('testing', RideClass::Boda, ['commission_percent' => $percent, 'commission_daily_cap' => $cap]);
     }
 
