@@ -310,6 +310,31 @@ final class RoadQuoteTest extends QueueTestCase
     }
 
     #[Test]
+    public function a_quote_between_a_409_and_its_retry_does_not_change_the_retrys_fare(): void
+    {
+        $this->fakeOsrm(['*/route/v1/driving/*' => Http::sequence()
+            ->push($this->osrmRouteBody(4.56789, 9876, 5))
+            ->push([], 503)
+            ->whenEmpty(Http::response($this->osrmRouteBody(4.56789, 9876, 5)))]);
+        $this->riderNearPickup(0.4);
+        $roadFare = (float) $this->quote()->json('fare');
+        $this->travel(601)->seconds();
+        $this->quote()->assertJsonPath('route', null);
+        $this->travel(118)->seconds();
+        $this->onlineNearPickup(BodaRider::firstOrFail(), 0.4);
+
+        $changed = $this->boda()->request($this->makePassenger(), $this->trip(), $roadFare);
+        $this->assertSame('fare_changed', $changed->reason());
+        $this->travel(5)->seconds();
+        $this->quote()->assertJsonPath('route', null);           // the app refreshing riders nearby
+        $this->travel(1)->seconds();
+
+        $r = $this->boda()->request($this->makePassenger(), $this->trip(), (float) $changed->body['fare']);
+        $this->assertTrue($r->ok, json_encode($r->body));
+        $this->assertSame($this->straightKm(), (float) $r->ride->distance_km);
+    }
+
+    #[Test]
     public function a_trip_with_no_road_stays_held_for_the_route_ttl_however_often_it_is_quoted(): void
     {
         $this->fakeOsrmRoute(4.56789, 9876, 900);

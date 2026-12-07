@@ -95,6 +95,12 @@ if [[ -e "$OSRM_ROOT/current" || -L "$OSRM_ROOT/current" ]]; then
     [[ -L "$OSRM_ROOT/current" ]] || { printf 'current must be a symlink.\n' >&2; exit 1; }
     previous=$(realpath -e -- "$OSRM_ROOT/current")
     check_build_path "$previous" || { printf 'current points outside a managed build directory.\n' >&2; exit 1; }
+    # Builds before the Kenya switch were named nairobi.osrm*; link them so compose can roll back to one.
+    for old in "$previous"/nairobi.osrm*; do
+        [[ -f $old && ! -L $old ]] || continue
+        new="$previous/routing.osrm${old##*/nairobi.osrm}"
+        [[ -e $new ]] || ln -- "$old" "$new"
+    done
 fi
 
 mkdir -p -- "$OSRM_ROOT/downloads"

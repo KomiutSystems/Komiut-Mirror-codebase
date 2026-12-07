@@ -52,7 +52,17 @@ final class ResilientRouter implements Router
         }
         if ($cached?->source === 'estimate') {
             $hold = max(1, (int) ($value['hold'] ?? self::OUTAGE_SECONDS));
-            if (! $withGeometry || $age < $hold) {
+            if (! $withGeometry) {
+                // A request (maybe answering with a 409): its fare holds against quotes too, so 'at' restarts.
+                $held = $this->state->putRoute($key, ['at' => now()->timestamp] + $value, $hold, $read);
+                $winner = $held === null ? null : $this->decode($held);
+                if ($winner?->source === 'road' && $this->snapAllowed($winner->snapM)) {
+                    return $this->present($winner, $from, $to, false);
+                }
+
+                return $this->fallback($from, $to, 'estimate_cached');
+            }
+            if ($age < $hold) {
                 $this->state->touchRoute($key, $hold);
 
                 return $this->fallback($from, $to, 'estimate_cached');
