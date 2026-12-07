@@ -53,10 +53,19 @@ class IngestBodaPaybill extends Command
             }
             $hours = min(max(1, (int) $this->option('hours')), PaybillPull::MAX_HOURS);
             $code = trim((string) $this->option('short-code'));
-            $r = $pull->pull($brand, now()->subHours($hours), now(), $transId, $code !== '' ? [$code] : null);
-            $outcome = $r['outcomes'][$transId] ?? ($r['ok'] ? 'not_found_in_pull' : 'no_answer');
+            $codes = $code !== '' ? [$code] : $pull->codes($brand);
+            $from = now()->subHours($hours);
+            $r = $pull->pull($brand, $from, now(), $transId, $codes);
+            $outcome = $r['outcomes'][$transId] ?? ($r['unanswered'] !== [] ? 'no_answer' : ($r['blind'] !== [] ? 'pull_blind' : 'not_found_in_pull'));
+            if (! isset($r['outcomes'][$transId])) {
+                // Pull answered on these codes without it: book-paybill may now take it from the statement.
+                PaybillPull::noteMissed($transId, array_values(array_diff($codes, $r['unanswered'])), $from, now());
+            }
         }
         $this->line("{$transId}: {$outcome}");
+        if (in_array($outcome, ['not_found_in_pull', 'pull_blind'], true)) {
+            $this->line('Pull answered without it: if the statement shows it, boda:book-paybill ... --statement-checked.');
+        }
 
         return in_array($outcome, ['settled', 'duplicate', 'unmatched', 'wrong_shortcode', 'kept'], true) ? self::SUCCESS : self::FAILURE;
     }

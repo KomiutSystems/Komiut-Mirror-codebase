@@ -56,7 +56,7 @@ class BookBodaPaybill extends Command
         if (is_string($result)) {
             $this->error(match ($result) {
                 'already_kept' => 'already_kept: Safaricom\'s copy is held, use boda:match-paybill.',
-                'within_pull' => 'within_pull: Pull still has it, use boda:ingest-paybill.',
+                'within_pull' => 'within_pull: Pull still has it, use boda:ingest-paybill (book once it answers without it).',
                 'in_log' => 'in_log: its body is kept, use boda:ingest-paybill --from-log.',
                 default => $result,
             });

@@ -41,6 +41,7 @@ class PullBodaPaybill extends Command
         foreach ($r['pulled'] as $brand => $p) {
             $ok = $ok && $p['ok'];
             $this->line("{$brand}: pulled {$p['pulled']}, missing ".count($p['missing']).($p['unanswered'] !== [] ? ', no answer for '.implode(', ', $p['unanswered']) : '')
+                .($p['blind'] !== [] ? ', no records though we hold payments: '.implode(', ', $p['blind']) : '')
                 .($p['unregistered'] !== [] ? ', not registered for Pull: '.implode(', ', $p['unregistered']) : ''));
             foreach ($p['outcomes'] as $id => $outcome) {
                 $this->line("  {$id}: {$outcome}");

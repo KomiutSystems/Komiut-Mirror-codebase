@@ -162,7 +162,28 @@ final class CommissionPayments
         $stk = $set('short_code') && $set('consumer_key') && $set('consumer_secret') && $set('pass_key')
             && self::pullRegistered($brand, (string) $c['short_code']);
 
-        return $stk || self::paybillShown($brand);
+        return self::sharedShortCodes($brand) === [] && ($stk || self::paybillShown($brand));
+    }
+
+    /**
+     * The brand's shortcodes another brand also lists. Safaricom keeps one URL per
+     * shortcode, so a payment there lands under whichever brand registered last:
+     * neither collects on it until config is fixed (alerted by the hourly Pull).
+     *
+     * @return list<string>
+     */
+    public static function sharedShortCodes(string $brand): array
+    {
+        $self = app(self::class);
+        $mine = $self->paybillShortCodes($brand);
+        $shared = [];
+        foreach (array_keys((array) config('boda.commission_payments.brands', [])) as $other) {
+            if ((string) $other !== $brand) {
+                $shared = [...$shared, ...array_intersect($mine, $self->paybillShortCodes((string) $other))];
+            }
+        }
+
+        return array_values(array_unique($shared));
     }
 
     /**
@@ -175,7 +196,7 @@ final class CommissionPayments
         $code = trim((string) ($c['paybill_short_code'] ?? '')) ?: trim((string) ($c['short_code'] ?? ''));
 
         return trim((string) ($c['consumer_key'] ?? '')) !== '' && trim((string) ($c['consumer_secret'] ?? '')) !== ''
-            && self::paybillRegistered($brand) && self::pullRegistered($brand, $code);
+            && self::paybillRegistered($brand) && self::pullRegistered($brand, $code) && self::sharedShortCodes($brand) === [];
     }
 
     /**
@@ -187,14 +208,31 @@ final class CommissionPayments
     {
         $code = ltrim(trim((string) $shortCode), '0');
 
-        return $code !== '' && DB::table('boda_pull_shortcodes')->where('brand', $brand)->whereNotNull('registered_at')->pluck('short_code')
-            ->contains(fn ($c): bool => ltrim(trim((string) $c), '0') === $code);
+        return $code !== '' && DB::table('boda_pull_shortcodes')->where('brand', $brand)->whereNotNull('registered_at')->get()
+            ->contains(fn (object $r): bool => ltrim(trim((string) $r->short_code), '0') === $code && self::pullCovered($r, $brand));
+    }
+
+    /** A Pull state row registered under the brand's current Daraja app (its consumer key's hash). */
+    public static function pullCovered(?object $row, string $brand): bool
+    {
+        $hash = self::appKeyHash($brand);
+
+        return $row?->registered_at !== null && $hash !== null && is_string($row->app_key_hash ?? null) && hash_equals($row->app_key_hash, $hash);
+    }
+
+    /** sha256 of the brand's consumer key (never the key), or null without one. */
+    public static function appKeyHash(string $brand): ?string
+    {
+        $key = trim((string) config("boda.commission_payments.brands.{$brand}.consumer_key"));
+
+        return $key === '' ? null : hash('sha256', $key);
     }
 
     /**
      * Called once Daraja answers 1000/1001 to registering the shortcode for Pull.
      * Payments taken on it before its first registration were never pullable: that
-     * window opens a gap (alerted daily until boda:close-pull-gap).
+     * window opens a gap (alerted daily until boda:close-pull-gap). Tied to the
+     * app's consumer key: under other keys the code is unregistered until --register.
      */
     public static function recordPullRegistration(string $brand, string $shortCode): void
     {
@@ -202,8 +240,9 @@ final class CommissionPayments
         $before = DB::table('boda_pull_shortcodes')->where('brand', $brand)->get()->first(fn (object $r): bool => ltrim(trim((string) $r->short_code), '0') === $code);
         // registered_at stays the first registration: Pull never covered what came before it.
         DB::table('boda_pull_shortcodes')->upsert([[
-            'brand' => $brand, 'short_code' => $before->short_code ?? trim($shortCode), 'registered_at' => $before?->registered_at ?? now(), 'created_at' => now(), 'updated_at' => now(),
-        ]], ['brand', 'short_code'], ['registered_at', 'updated_at']);
+            'brand' => $brand, 'short_code' => $before->short_code ?? trim($shortCode), 'registered_at' => $before?->registered_at ?? now(),
+            'app_key_hash' => self::appKeyHash($brand), 'blind_at' => null, 'created_at' => now(), 'updated_at' => now(),
+        ]], ['brand', 'short_code'], ['registered_at', 'app_key_hash', 'blind_at', 'updated_at']);
         $since = $before?->registered_at === null ? self::takenSince($brand, $code) : null;
         if ($since !== null && $since->lt(now())) {
             $row = DB::table('boda_pull_shortcodes')->where('brand', $brand)->where('short_code', $before->short_code ?? trim($shortCode))->first();
@@ -571,9 +610,11 @@ final class CommissionPayments
             return 'not_found';
         }
         $brand = (string) $rider->brand;
-        $codeOk = in_array(ltrim(trim((string) $row->short_code), '0'), $this->paybillShortCodes($brand), true)
-            || ($anyShortCode && (string) $row->brand === $brand);
-        if (((string) $row->brand !== '' && (string) $row->brand !== $brand) || ! $codeOk || (int) $row->amount_cents <= 0) {
+        $listed = in_array(ltrim(trim((string) $row->short_code), '0'), $this->paybillShortCodes($brand), true);
+        $codeOk = $listed || ($anyShortCode && (string) $row->brand === $brand);
+        // Kept unlinked under another brand on a code this brand lists too (shared shortcode): support's say-so re-brands it.
+        $rebrand = (string) $row->brand !== $brand && $listed && $row->payment_id === null;
+        if (((string) $row->brand !== '' && (string) $row->brand !== $brand && ! $rebrand) || ! $codeOk || (int) $row->amount_cents <= 0) {
             return 'other_brand';
         }
         if ($row->payment_id !== null && BodaCommissionPayment::whereKey($row->payment_id)->whereNotNull('ledger_id')->exists()) {
@@ -584,9 +625,13 @@ final class CommissionPayments
             // Until the prompt is settled on another receipt, this may be that very transaction.
             return 'prompt_receipt_unknown';
         }
-        if ((string) $row->brand === '') {
-            DB::table('boda_paybill_confirmations')->where('id', $row->id)->where('brand', '')->update(['brand' => $brand, 'updated_at' => now()]);
+        if ((string) $row->brand !== $brand) {
+            DB::table('boda_paybill_confirmations')->where('id', $row->id)->where('brand', (string) $row->brand)->whereNull('payment_id')
+                ->update(['brand' => $brand, 'updated_at' => now()]);
             $row = DB::table('boda_paybill_confirmations')->where('id', $row->id)->first();
+            if ((string) $row->brand !== $brand) {
+                return 'other_brand';
+            }
         }
 
         $outcome = $this->route($row, $rider, $asNew);
@@ -623,11 +668,16 @@ final class CommissionPayments
         if ($paidAt->gt(now())) {
             return 'future_time';
         }
-        // Safaricom's own copy is still there: boda:ingest-paybill takes it, never typed fields.
-        // Not for a window Pull never covered: before the code's registration, or in an open gap.
+        // Safaricom's own copy is still there: boda:ingest-paybill takes it, never typed fields. Only while
+        // ingest can: Pull registered under the current app, answering, not blind, and keeping this account.
+        // Never for a window Pull never covered (before the code's registration, an open gap), nor once
+        // ingest-paybill asked Pull for this TransID over its time and Pull answered without it.
         $unpullable = ($pull?->registered_at !== null && $paidAt->lt(Carbon::parse((string) $pull->registered_at, 'UTC')))
             || ($pull?->gap_from !== null && $paidAt->betweenIncluded(Carbon::parse((string) $pull->gap_from, 'UTC'), Carbon::parse((string) $pull->gap_to, 'UTC')));
-        if ($paidAt->gt(now()->subHours(PaybillPull::MAX_HOURS)) && self::pullRegistered($brand, $shortCode) && ! $unpullable) {
+        $healthy = self::pullCovered($pull, $brand) && $pull->blind_at === null && $pull->pulled_to !== null
+            && Carbon::parse((string) $pull->pulled_to, 'UTC')->gte(now()->subHours(PaybillPull::STALE_HOURS));
+        if ($paidAt->gt(now()->subHours(PaybillPull::MAX_HOURS)) && $healthy && ! $unpullable
+            && app(PaybillPull::class)->records($brand, $shortCode, $account) && ! PaybillPull::missed($transId, $shortCode, $paidAt)) {
             return 'within_pull';
         }
         if (DB::table('boda_paybill_confirmations')->where('trans_id', $transId)->exists()) {
@@ -915,7 +965,8 @@ final class CommissionPayments
                 return DispatchResult::refused(409, 'That is more than you owe.', 'amount_above_owed', ['owed' => CommissionPolicy::kes($owed), 'currency' => config('boda.currency', 'KES')]);
             }
             // Without Pull on the shortcode, a paid prompt whose answers were lost could never be proven.
-            if ($this->client((string) $rider->brand) === null || ! self::pullRegistered((string) $rider->brand, $this->shortCode((string) $rider->brand))) {
+            if ($this->client((string) $rider->brand) === null || ! self::pullRegistered((string) $rider->brand, $this->shortCode((string) $rider->brand))
+                || self::sharedShortCodes((string) $rider->brand) !== []) {
                 return DispatchResult::refused(503, 'M-Pesa payments are not available right now. Try again later.', 'mpesa_unavailable');
             }
 
@@ -1199,8 +1250,32 @@ final class CommissionPayments
         if (in_array($code, self::FINAL_QUERY_CODES, true)) {
             BodaCommissionPayment::whereKey($payment->id)->update(['answered_at' => now()]);
         }
+        if (is_array($answer) && $code === '' && isset($answer['errorCode'])) {
+            $this->alertQueryRefused($payment, (string) $answer['errorCode']);
+        }
 
         return $code;
+    }
+
+    /** stkQuery refused outright (4xx errorCode: passkey, keys, shortcode): config, not "still processing". Hourly per code. */
+    private function alertQueryRefused(BodaCommissionPayment $payment, string $errorCode): void
+    {
+        $brand = (string) $payment->brand;
+        $code = (string) ($payment->short_code ?? '');
+        $errorCode = mb_substr(preg_replace('/[^A-Za-z0-9.]/', '', $errorCode) ?? '', 0, 32);
+        Log::error('boda commission: stkQuery refused', ['brand' => $brand, 'short_code' => $code, 'error_code' => $errorCode]);
+        $this->alert(new PlatformEvent(
+            event: 'boda.payment.query_refused',
+            severity: 'critical',
+            class: 'alert',
+            title: 'Boda fee prompts cannot be verified',
+            summary: "M-Pesa refuses stkQuery on {$brand} shortcode {$code} ({$errorCode}), so paid prompts whose callback was lost are not settled. Check the passkey and the Daraja app's keys for that shortcode.",
+            brand: $brand,
+            subject: ['type' => 'boda_commission_payment', 'id' => (int) $payment->id],
+            data: ['short_code' => $code, 'error_code' => $errorCode],
+            dedupeKey: "boda.payment.query_refused:{$brand}:{$code}",
+            windowMinutes: 60,
+        ));
     }
 
     /**
@@ -1296,7 +1371,7 @@ final class CommissionPayments
                 $this->announce($p);
                 $code = trim((string) $p->short_code);
                 $pulled = in_array(ltrim($code, '0'), array_map(fn (string $c): string => ltrim($c, '0'), $this->pullShortCodes((string) $p->brand)), true)
-                    && self::pullRegistered((string) $p->brand, $code);
+                    && self::pullRegistered((string) $p->brand, $code) && ! PaybillPull::blind((string) $p->brand, $code);
                 $this->alertPayment($p, 'boda.payment.unconfirmed', 'high', 'Boda fee prompt unconfirmed',
                     'M-Pesa never confirmed sending this prompt and no callback can name it. '
                     .($pulled ? 'The hourly Pull finds it if paid (then boda:match-paybill <TransID> '.$p->rider_id.' if kept). Else' : "Pull does not cover shortcode {$code}, so nothing will find it:")
