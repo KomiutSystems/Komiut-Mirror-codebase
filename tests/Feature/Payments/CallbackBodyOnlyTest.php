@@ -152,6 +152,7 @@ final class CallbackBodyOnlyTest extends QueueTestCase
 
     private function invoice(): Invoice
     {
+        config(['services.billing.short_code' => '600900']);
         $world = $this->makeWorld();
         $plan = SubscriptionType::create(['name' => 'Standard', 'billing_cycle' => 'monthly', 'base_fee' => 500,
             'per_vehicle_fee' => 100, 'currency' => 'KES', 'is_active' => true]);
@@ -167,7 +168,7 @@ final class CallbackBodyOnlyTest extends QueueTestCase
     {
         $invoice = $this->invoice();
         $url = '/api/testing/billing/mpesa/confirmation';
-        $body = ['TransID' => 'BILLQ00001', 'TransAmount' => '600', 'BillRefNumber' => $invoice->invoice_number];
+        $body = ['TransID' => 'BILLQ00001', 'TransAmount' => '600', 'BusinessShortCode' => '600900', 'BillRefNumber' => $invoice->invoice_number];
 
         $this->fromSafaricom($url.'?'.http_build_query($body), $this->balanceResult())->assertOk();
         $this->fromSafaricom($url.'?x=1', ['TransID' => 'BILLQ00002'] + $body)->assertOk();
@@ -176,6 +177,26 @@ final class CallbackBodyOnlyTest extends QueueTestCase
 
         $this->fromSafaricom($url, $body)->assertOk()->assertSee('Confirmed');
         $this->assertTrue(InvoicePayment::withoutGlobalScopes()->where('mpesa_receipt', 'BILLQ00001')->exists());
+    }
+
+    #[Test]
+    public function billing_settles_an_invoice_only_from_money_paid_to_the_billing_paybill(): void
+    {
+        $invoice = $this->invoice();
+        $url = '/api/testing/billing/mpesa/confirmation';
+        $body = ['TransID' => 'BILLS00001', 'TransAmount' => '600', 'BusinessShortCode' => '777111', 'BillRefNumber' => $invoice->invoice_number];
+
+        $this->fromSafaricom($url, $body)->assertOk()->assertSee('Received');
+        $this->fromSafaricom($url, ['TransID' => 'BILLS00002', 'BusinessShortCode' => ['600900']] + $body)->assertOk();
+        $this->fromSafaricom($url, array_diff_key(['TransID' => 'BILLS00003'] + $body, ['BusinessShortCode' => 1]))->assertOk();
+        config(['services.billing.short_code' => null]);
+        $this->fromSafaricom($url, ['TransID' => 'BILLS00004', 'BusinessShortCode' => '600900'] + $body)->assertOk();
+        $this->assertSame(0, InvoicePayment::withoutGlobalScopes()->count());
+        $this->assertSame([], $this->alerted(), "another paybill's money is not ours to chase");
+
+        config(['services.billing.short_code' => ' 600900 ']);
+        $this->fromSafaricom($url, ['TransID' => 'BILLS00005', 'BusinessShortCode' => '600900'] + $body)->assertOk()->assertSee('Confirmed');
+        $this->assertTrue(InvoicePayment::withoutGlobalScopes()->where('mpesa_receipt', 'BILLS00005')->exists());
     }
 
     /** A real form post: PHP fills the request bag from the body, and the raw body stays readable. */
@@ -188,7 +209,7 @@ final class CallbackBodyOnlyTest extends QueueTestCase
     /** @return list<string> TransIDs the console was told about */
     private function alerted(): array
     {
-        return PlatformNotification::where('event', 'payment.reconciliation.failed')->get()
+        return PlatformNotification::where('event', 'payment.callback.refused_body')->get()
             ->flatMap(fn (PlatformNotification $n): array => (array) ($n->data['sampleRefs'] ?? []))->values()->all();
     }
 
@@ -248,7 +269,7 @@ final class CallbackBodyOnlyTest extends QueueTestCase
     {
         $invoice = $this->invoice();
         $url = '/api/testing/billing/mpesa/confirmation';
-        $body = ['TransID' => 'BILLF00001', 'TransAmount' => '600', 'BillRefNumber' => $invoice->invoice_number, 'MSISDN' => '254700111222'];
+        $body = ['TransID' => 'BILLF00001', 'TransAmount' => '600', 'BusinessShortCode' => '600900', 'BillRefNumber' => $invoice->invoice_number, 'MSISDN' => '254700111222'];
 
         $this->formFrom(self::SAFARICOM, $url.'?TransAmount=1', $body)->assertOk();
         $this->assertSame(0, InvoicePayment::withoutGlobalScopes()->count());

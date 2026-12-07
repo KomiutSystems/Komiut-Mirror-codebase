@@ -66,6 +66,14 @@ class BillingMpesaController extends Controller
 
             return response()->json(['ResultCode' => 0, 'ResultDesc' => 'Received']);
         }
+        // Any Daraja tenant can point its own paybill's confirmations here: only money paid to ours settles an invoice.
+        $ours = trim((string) config('services.billing.short_code'));
+        $code = $body['BusinessShortCode'] ?? null;
+        if ($ours === '' || ! is_scalar($code) || trim((string) $code) !== $ours) {
+            Log::warning('billing C2B: confirmation is not for the billing paybill, not recorded', CallbackBody::ids($body));
+
+            return response()->json(['ResultCode' => 0, 'ResultDesc' => 'Received']);
+        }
         [$reference, $amount, $receipt] = [(string) $reference, (float) $amount, (string) $receipt];
         $phone = is_scalar($phone) ? (string) $phone : null;
 

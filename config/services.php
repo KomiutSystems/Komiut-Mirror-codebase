@@ -131,6 +131,11 @@ return [
     // Safaricom's published Daraja callback addresses. On 2026-11-25 every one
     // of the 282,000 C2B confirmations of the previous 7 days came from six of
     // them (196.201.214.200, .212.69, .212.138, .213.44, .212.129, .212.74).
+    // The platform's own billing Paybill. Unset: the billing C2B receiver records nothing.
+    'billing' => [
+        'short_code' => env('BILLING_MPESA_SHORT_CODE'),
+    ],
+
     'safaricom' => [
         'source_ips' => array_values(array_filter(array_map('trim', explode(',', (string) env('SAFARICOM_SOURCE_IPS',
             '196.201.214.200,196.201.214.206,196.201.213.114,196.201.214.207,196.201.214.208,196.201.213.44,'

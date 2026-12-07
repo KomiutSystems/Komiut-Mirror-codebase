@@ -274,7 +274,7 @@ final class WalletConfirmationTrustTest extends QueueTestCase
         $this->assertSame(0, $this->balance($user));
 
         // The refused real body is surfaced by TransID, never by payer.
-        $alert = PlatformNotification::where('event', 'payment.reconciliation.failed')->sole();
+        $alert = PlatformNotification::where('event', 'payment.callback.refused_body')->sole();
         $this->assertSame([$body['TransID']], $alert->data['sampleRefs']);
         $this->assertStringNotContainsString((string) $body['MSISDN'], (string) json_encode($alert->toArray()));
         $refusals = array_filter($lines, fn (string $l): bool => str_contains($l, 'not recorded'));

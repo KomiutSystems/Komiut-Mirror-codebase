@@ -108,7 +108,7 @@ final class CallbackBody
         }
         $amount = $fields['TransAmount'] ?? null;
 
-        app(PaymentReconciliationAlerter::class)->record(
+        app(PaymentReconciliationAlerter::class)->recordRefused(
             Context::has('brand') ? (string) Context::get('brand') : null,
             $transId,
             is_numeric($amount) ? (float) $amount : 0.0,
