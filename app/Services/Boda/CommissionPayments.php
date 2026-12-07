@@ -103,10 +103,11 @@ final class CommissionPayments
     {
         $brand = (string) $payment->brand;
         $code = ltrim(trim((string) $payment->short_code), '0');
-        if ($code === '' || $code === ltrim((string) $this->shortCode($brand), '0')) {
-            return $this->client($brand);
+        $current = $code === '' || $code === ltrim((string) $this->shortCode($brand), '0');
+        if ($current && ($client = $this->client($brand)) !== null) {
+            return $client;
         }
-        // An earlier code stays verifiable even once the current prompt setup is blanked.
+        // An earlier code (or the current one with its passkey blanked to stop prompts) stays verifiable when listed.
         $passKey = $this->previousShortCodes($brand)[$code] ?? null;
         $c = (array) config("boda.commission_payments.brands.{$brand}", []);
         if (trim((string) ($c['consumer_key'] ?? '')) === '' || trim((string) ($c['consumer_secret'] ?? '')) === '') {
@@ -114,7 +115,7 @@ final class CommissionPayments
         }
 
         return $passKey === null ? null : new DarajaClient(
-            (string) $c['consumer_key'], (string) $c['consumer_secret'], trim((string) $payment->short_code), $passKey,
+            (string) $c['consumer_key'], (string) $c['consumer_secret'], trim((string) ($payment->short_code ?: $this->shortCode($brand))), $passKey,
             (bool) config('boda.commission_payments.live', true),
         );
     }
@@ -353,6 +354,41 @@ final class CommissionPayments
         return array_values(array_unique(array_filter(array_map(fn ($c): string => ltrim(trim((string) $c), '0'), $codes), fn (string $c): bool => $c !== '')));
     }
 
+    /**
+     * Shortcodes Daraja Pull covers for this brand: the current Paybill and prompt
+     * codes as configured, then earlier ones still listed (a lost payment there is
+     * still credited, so it must still be found).
+     *
+     * @return list<string>
+     */
+    public function pullShortCodes(string $brand): array
+    {
+        $previous = config("boda.commission_payments.brands.{$brand}.previous_paybill_short_codes");
+        $codes = [];
+        foreach ([$this->paybillShortCode($brand), $this->shortCode($brand), ...array_map('strval', array_keys($this->previousShortCodes($brand))),
+            ...(is_array($previous) ? $previous : explode(',', (string) $previous))] as $code) {
+            $code = trim((string) $code);
+            if (ltrim($code, '0') !== '') {
+                $codes[ltrim($code, '0')] ??= $code;
+            }
+        }
+
+        return array_values($codes);
+    }
+
+    /** Whether any brand credits confirmations for this shortcode (an unknown URL's body is kept only then). */
+    public function anyBrandShortCode(mixed $code): bool
+    {
+        $code = is_scalar($code) ? ltrim(trim((string) $code), '0') : '';
+        foreach (array_keys((array) config('boda.commission_payments.brands', [])) as $brand) {
+            if ($code !== '' && in_array($code, $this->paybillShortCodes((string) $brand), true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private function c2bSecret(string $brand): ?string
     {
         return self::usableSecret(config("boda.commission_payments.brands.{$brand}.c2b_secret"));
@@ -519,6 +555,51 @@ final class CommissionPayments
         $payment = BodaCommissionPayment::findOrFail($paymentId);
 
         return (int) $payment->rider_id === (int) $rider->id ? $payment : 'other_rider';
+    }
+
+    /**
+     * Support: record a payment found on the statement that nothing else can (past
+     * Pull's 48h, not in mpesa_logs), then match it as match-paybill does. The
+     * unique TransID keeps it to one credit; a KP payment lands on its prompt.
+     *
+     * @return BodaCommissionPayment|string
+     */
+    public function bookPaybill(string $brand, string $transId, float $amount, string $shortCode, string $account, Carbon $paidAt, ?BodaRider $rider, bool $asNew = false): BodaCommissionPayment|string
+    {
+        $transId = strtoupper(trim($transId));
+        if (preg_match('/^[A-Z0-9]{1,32}$/', $transId) !== 1 || CommissionPolicy::cents($amount) <= 0) {
+            return 'invalid';
+        }
+        if (! in_array(ltrim(trim($shortCode), '0'), $this->paybillShortCodes($brand), true)) {
+            return 'other_shortcode';
+        }
+        if ($paidAt->gt(now())) {
+            return 'future_time';
+        }
+        if (DB::table('boda_paybill_confirmations')->where('trans_id', $transId)->exists()) {
+            return 'already_kept'; // its own copy wins: boda:match-paybill
+        }
+        if (BodaCommissionPayment::where('mpesa_receipt', $transId)->whereNotNull('ledger_id')->exists()) {
+            return 'already_credited';
+        }
+        if ($rider === null) {
+            $promptId = self::paymentIdFromAccount($account);
+            $riderId = $promptId !== null ? BodaCommissionPayment::whereKey($promptId)->where('brand', $brand)->value('rider_id') : self::riderIdFromAccount($account);
+            $rider = $riderId === null ? null : BodaRider::whereKey($riderId)->where('brand', $brand)->first();
+        }
+        if ($rider === null || (string) $rider->brand !== $brand) {
+            return 'no_rider';
+        }
+        $row = $this->keep($brand, [
+            'TransactionType' => 'Pay Bill', 'TransID' => $transId, 'TransTime' => $paidAt->copy()->setTimezone('Africa/Nairobi')->format('YmdHis'),
+            'TransAmount' => number_format($amount, 2, '.', ''), 'BusinessShortCode' => trim($shortCode), 'BillRefNumber' => trim($account),
+            'Source' => 'support', 'BookedAt' => now()->toIso8601String(),
+        ], 'manual');
+        if ($row === null) {
+            return 'invalid';
+        }
+
+        return $this->matchPaybill($transId, $rider, $asNew);
     }
 
     /**
@@ -1152,9 +1233,15 @@ final class CommissionPayments
                 ->update(['status' => BodaCommissionPayment::FAILED, 'failure' => self::UNCONFIRMED]) > 0) {
                 $p = BodaCommissionPayment::findOrFail($id);
                 $this->announce($p);
+                $code = trim((string) $p->short_code);
+                $pulled = in_array(ltrim($code, '0'), array_map(fn (string $c): string => ltrim($c, '0'), $this->pullShortCodes((string) $p->brand)), true)
+                    && self::pullRegistered((string) $p->brand, $code);
                 $this->alertPayment($p, 'boda.payment.unconfirmed', 'high', 'Boda fee prompt unconfirmed',
-                    'M-Pesa never confirmed sending this prompt and no callback can name it. The hourly Pull settles it if paid. Else check the statement for account '.self::promptAccount($p)
-                    .($kept->isEmpty() ? '' : ' (kept: '.$kept->pluck('trans_id')->implode(', ').')').': boda:ingest-paybill <brand> <TransID>, then boda:match-paybill <TransID> '.$p->rider_id.'.',
+                    'M-Pesa never confirmed sending this prompt and no callback can name it. '
+                    .($pulled ? 'The hourly Pull finds it if paid (then boda:match-paybill <TransID> '.$p->rider_id.' if kept). Else' : "Pull does not cover shortcode {$code}, so nothing will find it:")
+                    .' check the statement for account '.self::promptAccount($p)
+                    .($kept->isEmpty() ? '' : ' (kept: '.$kept->pluck('trans_id')->implode(', ').')').": boda:ingest-paybill {$p->brand} <TransID> --short-code={$code} within 48h"
+                    .' then boda:match-paybill <TransID> '.$p->rider_id.', else boda:book-paybill.',
                     ['kept_trans_ids' => $kept->pluck('trans_id')->values()->all()]);
             }
         }
@@ -1175,7 +1262,8 @@ final class CommissionPayments
                 $p = BodaCommissionPayment::findOrFail($id);
                 Log::error('boda commission: a callback receipt never confirmed by Daraja past the lookback', ['payment_id' => $p->id]);
                 $this->alertPayment($p, 'boda.payment.unverified_receipt', 'critical', 'Boda fee payment not confirmed',
-                    "M-Pesa called back paid ({$p->mpesa_receipt}) but stkQuery never confirmed it in ".self::lookbackHours().'h. Still asked hourly; check the statement and Daraja credentials, then boda:settle-payment.',
+                    "M-Pesa called back paid ({$p->mpesa_receipt}) but stkQuery never confirmed it in ".self::lookbackHours().'h. Still asked hourly, and Pull settles it once it returns that transaction. '
+                    ."Check Daraja credentials and the statement: if {$p->mpesa_receipt} is there, boda:ingest-paybill {$p->brand} {$p->mpesa_receipt} within 48h of payment, else boda:book-paybill.",
                     ['receipt' => $p->mpesa_receipt]);
             }
         }
@@ -1190,7 +1278,7 @@ final class CommissionPayments
                 $p = BodaCommissionPayment::findOrFail($id);
                 $this->announce($p);
                 $this->alertPayment($p, 'boda.payment.closed_past_lookback', 'high', 'Boda fee prompt closed',
-                    'M-Pesa refused this prompt and it is closed past the '.self::lookbackHours().'h lookback. If the statement shows it paid: boda:settle-payment.', []);
+                    'M-Pesa refused this prompt and it is closed past the '.self::lookbackHours().'h lookback. If the statement shows it paid: boda:settle-payment, or boda:book-paybill.', []);
             }
         }
         // No final answer (scheduler or credentials down, or only "still processing"): never closed, still asked.
@@ -1200,7 +1288,8 @@ final class CommissionPayments
                 $p = BodaCommissionPayment::findOrFail($id);
                 Log::warning('boda commission: no stkQuery answer past the lookback, still asking', ['payment_id' => $p->id]);
                 $this->alertPayment($p, 'boda.payment.unanswered', 'high', 'Boda fee prompt never answered',
-                    'M-Pesa has not answered about this prompt in '.self::lookbackHours().'h. Still asked hourly; check Daraja credentials, then boda:settle-payment.', []);
+                    'M-Pesa has not answered about this prompt in '.self::lookbackHours().'h. Still asked hourly; check Daraja credentials, then boda:settle-payment. '
+                    .'If the statement shows account '.self::promptAccount($p).' paid: boda:ingest-paybill within 48h, else boda:book-paybill.', []);
             }
         }
     }

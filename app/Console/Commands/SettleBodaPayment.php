@@ -18,7 +18,7 @@ class SettleBodaPayment extends Command
     {
         $result = $payments->settleByQuery((int) $this->argument('id'));
         if (is_string($result)) {
-            $this->error($result === 'no_checkout' ? 'no_checkout: M-Pesa never gave this prompt a checkout. The hourly Pull settles it if paid; else find its KP payment on the statement, boda:ingest-paybill <brand> <TransID>, then boda:match-paybill <TransID> <rider>.' : $result);
+            $this->error($result === 'no_checkout' ? 'no_checkout: M-Pesa never gave this prompt a checkout. The hourly Pull finds it if paid; else find its KP payment on the statement: boda:ingest-paybill <brand> <TransID> --short-code=<its shortcode> within 48h, then boda:match-paybill <TransID> <rider>; older: boda:book-paybill.' : $result);
 
             return self::FAILURE;
         }

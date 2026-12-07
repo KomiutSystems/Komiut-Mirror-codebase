@@ -34,6 +34,13 @@ class BodaCommissionC2bController extends Controller
     {
         $brand = $this->payments->brandForC2bSecret($secret);
         $fields = (array) $request->all();
+        if ($brand === null && ! $this->payments->anyBrandShortCode($fields['BusinessShortCode'] ?? null)) {
+            // Another merchant's shortcode pointed at a URL of ours: not our money, so its payer is not kept.
+            Log::warning('boda paybill: confirmation for a shortcode no brand has, on an unknown URL, not kept', [
+                'trans_id' => self::safeTransId($fields), 'short_code' => is_scalar($fields['BusinessShortCode'] ?? null) ? mb_substr((string) $fields['BusinessShortCode'], 0, 16) : null]);
+
+            return $this->ack();
+        }
         $this->keepRaw($brand ?? '', $fields);
         if ($brand === null) {
             // From Safaricom's address (callback.source passed), on a URL no brand owns:

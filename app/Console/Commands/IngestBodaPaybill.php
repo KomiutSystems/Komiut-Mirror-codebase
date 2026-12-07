@@ -13,13 +13,15 @@ use Illuminate\Support\Facades\DB;
  * what Safaricom vouches for: found by Daraja Pull (last 48h), or --from-log, the
  * body our own C2B URL kept in mpesa_logs. Then the live path: kept, routed,
  * credited at most once. A row kept without a time is asked for again.
- * Older and not in the log: book it by hand.
+ * --short-code asks one shortcode only (e.g. an earlier one). Older and not in
+ * the log: boda:book-paybill, statement checked.
  */
 class IngestBodaPaybill extends Command
 {
     protected $signature = 'boda:ingest-paybill {brand} {trans_id : the M-Pesa code}
         {--from-log : replay the body the C2B URL kept in mpesa_logs instead of asking Pull}
-        {--hours=48 : how far back to pull, at most 48}';
+        {--hours=48 : how far back to pull, at most 48}
+        {--short-code= : pull only this shortcode (default: every current and listed earlier one)}';
 
     protected $description = 'Record one boda fee payment Safaricom never confirmed, verified by Daraja Pull or our kept body';
 
@@ -34,7 +36,8 @@ class IngestBodaPaybill extends Command
 
             return self::SUCCESS;
         }
-        $holder = DB::table('boda_commission_payments')->where('mpesa_receipt', $transId)->value('id');
+        // Only a settled holder is done; an unsettled one (unverified callback receipt) is proven by Pull.
+        $holder = DB::table('boda_commission_payments')->where('mpesa_receipt', $transId)->whereNotNull('ledger_id')->value('id');
         if ($holder !== null) {
             $this->info("{$transId} is already the receipt of payment {$holder}.");
 
@@ -49,7 +52,8 @@ class IngestBodaPaybill extends Command
                 return self::FAILURE;
             }
             $hours = min(max(1, (int) $this->option('hours')), PaybillPull::MAX_HOURS);
-            $r = $pull->pull($brand, now()->subHours($hours), now(), $transId);
+            $code = trim((string) $this->option('short-code'));
+            $r = $pull->pull($brand, now()->subHours($hours), now(), $transId, $code !== '' ? [$code] : null);
             $outcome = $r['outcomes'][$transId] ?? ($r['ok'] ? 'not_found_in_pull' : 'no_answer');
         }
         $this->line("{$transId}: {$outcome}");

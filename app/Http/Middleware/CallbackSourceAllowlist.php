@@ -154,7 +154,8 @@ final class CallbackSourceAllowlist
                 ]);
             }
         } catch (Throwable $e) {
-            report($e);
+            // Class only: a DB error's message carries the SQL bindings (the secret path, the payer's details).
+            report(new \RuntimeException('payment callback refusal not kept: '.$e::class));
         }
 
         // When no row could be kept, the log line carries the payment's identifiers
@@ -181,7 +182,7 @@ final class CallbackSourceAllowlist
                 windowMinutes: 60,
             ));
         } catch (Throwable $e) {
-            report($e);
+            report(new \RuntimeException('payment callback refusal alert failed: '.$e::class));
         }
     }
 

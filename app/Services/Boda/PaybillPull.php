@@ -31,8 +31,11 @@ use Illuminate\Support\Facades\Log;
  */
 final class PaybillPull
 {
-    /** Pages beyond this are a runaway. */
+    /** Pages per window; a fuller window is split. */
     private const MAX_PAGES = 50;
+
+    /** Halvings of a full window before it counts as unanswered. */
+    private const MAX_SPLITS = 4;
 
     /** Confirmations younger than this may still be on their way. */
     private const LAG_MINUTES = 10;
@@ -67,7 +70,8 @@ final class PaybillPull
         foreach ($q->orderBy('id')->limit(200)->get() as $log) {
             $brand = substr((string) $log->ip_address, strlen('boda-c2b:'));
             $fields = json_decode((string) $log->log, true);
-            if (! is_array($fields) || ($brand !== '' && ! array_key_exists($brand, (array) config('boda.commission_payments.brands', [])))) {
+            if (! is_array($fields) || ($brand !== '' && ! array_key_exists($brand, (array) config('boda.commission_payments.brands', [])))
+                || ($brand === '' && ! $this->payments->anyBrandShortCode($fields['BusinessShortCode'] ?? null))) {
                 $out[(string) $log->trans_id] = 'unreadable';
 
                 continue;
@@ -90,11 +94,14 @@ final class PaybillPull
 
     /**
      * Pull the brand's shortcodes over the window and record what we don't hold.
-     * $only limits recording to one TransID (support).
+     * $only limits recording to one TransID (support), $codes the shortcodes asked,
+     * $starts a later start per shortcode.
      *
+     * @param  list<string>|null  $codes
+     * @param  array<string, Carbon>  $starts
      * @return array{ok: bool, pulled: int, missing: list<string>, outcomes: array<string, string>, unanswered: list<string>, clean: list<string>}
      */
-    public function pull(string $brand, Carbon $from, Carbon $to, ?string $only = null): array
+    public function pull(string $brand, Carbon $from, Carbon $to, ?string $only = null, ?array $codes = null, array $starts = []): array
     {
         $out = ['ok' => true, 'pulled' => 0, 'missing' => [], 'outcomes' => [], 'unanswered' => [], 'clean' => []];
         $client = $this->payments->c2bClient($brand);
@@ -105,8 +112,8 @@ final class PaybillPull
 
         // Every page first: no write until Safaricom has answered.
         $byCode = [];
-        foreach ($this->codes($brand) as $code) {
-            $rows = $this->fetch($client, $code, $from, $to);
+        foreach ($codes ?? $this->codes($brand) as $code) {
+            $rows = $this->fetch($client, $code, $starts[$code] ?? $from, $to);
             if ($rows === null) {
                 $out['unanswered'][] = $code;
                 $out['ok'] = false;
@@ -120,14 +127,17 @@ final class PaybillPull
             $payments = $this->payments($rows, ! $this->allAccounts($brand, $code));
             $out['pulled'] += count($payments);
             if ($payments === []) {
-                $this->alertIfBlind($brand, $code, $from, $to);
+                $this->alertIfBlind($brand, $code, $starts[$code] ?? $from, $to);
                 $out['clean'][] = $code;
 
                 continue;
             }
             $ids = array_map('strval', array_keys($payments));
             $kept = DB::table('boda_paybill_confirmations')->whereIn('trans_id', $ids)->get(['trans_id', 'paid_at', 'payment_id'])->keyBy('trans_id');
-            $receipts = DB::table('boda_commission_payments')->whereIn('mpesa_receipt', $ids)->pluck('paid_at', 'mpesa_receipt');
+            $held = DB::table('boda_commission_payments')->whereIn('mpesa_receipt', $ids)->get(['mpesa_receipt', 'paid_at', 'ledger_id']);
+            $receipts = $held->pluck('paid_at', 'mpesa_receipt');
+            // Only a settled holder is done: an unsettled one (an unverified callback receipt) takes Pull as its proof.
+            $settled = $held->whereNotNull('ledger_id')->pluck('mpesa_receipt', 'mpesa_receipt');
             $utc = $this->clock($payments, $kept->map(fn (object $k) => $k->paid_at)->union($receipts)->all());
 
             $clean = true;
@@ -136,7 +146,7 @@ final class PaybillPull
                 $k = $kept->get($transId);
                 // Kept without a time and still unlinked: recorded again once the clock is known.
                 $untimed = $k !== null && $k->paid_at === null && $k->payment_id === null && $utc !== null;
-                if (($k !== null && ! $untimed) || $receipts->has($transId) || ($only !== null && $transId !== $only)) {
+                if (($k !== null && ! $untimed) || $settled->has($transId) || ($only !== null && $transId !== $only)) {
                     continue;
                 }
                 $out['missing'][] = $transId;
@@ -155,8 +165,10 @@ final class PaybillPull
     }
 
     /**
-     * Scheduled: replay, then pull each brand over the last $hours, or from where
-     * its last fully answered pull ended if that is earlier (at most 48h back).
+     * Scheduled: replay, then pull each shortcode from where its last fully answered
+     * pull ended (never pulled: from its Pull registration), at most 48h back and
+     * at least the last $hours. A window past 48h is a gap: alerted daily until
+     * support closes it (boda:close-pull-gap).
      *
      * @param  list<string>|null  $brands
      */
@@ -165,24 +177,23 @@ final class PaybillPull
         $result = ['replayed' => $this->replayLogs(null, min(max(6, $hours), self::MAX_HOURS)), 'pulled' => []];
         $to = now()->subMinutes(self::LAG_MINUTES);
         $floor = now()->subHours(self::MAX_HOURS);
+        $trailing = now()->subHours(min(max(1, $hours), self::MAX_HOURS));
         foreach ($brands ?? $this->brands() as $brand) {
-            $from = now()->subHours(min(max(1, $hours), self::MAX_HOURS));
-            $state = DB::table('boda_pull_shortcodes')->where('brand', $brand)->get()->keyBy('short_code');
+            $state = $this->state($brand);
+            $starts = [];
             foreach ($this->codes($brand) as $code) {
-                $mark = $state->get($code)?->pulled_to;
-                if ($mark === null) {
-                    continue;
+                $row = $state->get(self::norm($code));
+                $since = $row?->pulled_to ?? $row?->registered_at;
+                $since = $since !== null ? Carbon::parse((string) $since, 'UTC') : $floor;
+                if ($since->lt($floor)) {
+                    $this->openGap($brand, $code, $since, $floor);
                 }
-                $mark = Carbon::parse((string) $mark, 'UTC');
-                if ($mark->lt($floor)) {
-                    $this->alertGap($brand, $code, $mark);
-                }
-                $from = $from->min($mark->max($floor));
+                $starts[$code] = $since->max($floor)->min($trailing);
             }
-            $r = $this->pull($brand, $from, $to);
+            $r = $this->pull($brand, $trailing, $to, null, null, $starts);
             foreach ($r['clean'] as $code) {
                 DB::table('boda_pull_shortcodes')->upsert([[
-                    'brand' => $brand, 'short_code' => $code, 'pulled_to' => $to, 'created_at' => now(), 'updated_at' => now(),
+                    'brand' => $brand, 'short_code' => $state->get(self::norm($code))?->short_code ?? $code, 'pulled_to' => $to, 'created_at' => now(), 'updated_at' => now(),
                 ]], ['brand', 'short_code'], ['pulled_to', 'updated_at']);
             }
             $failing = array_values(array_diff($this->codes($brand), $r['clean']));
@@ -190,10 +201,45 @@ final class PaybillPull
                 Log::warning('boda paybill pull: Safaricom did not answer', ['brand' => $brand, 'short_codes' => $failing]);
                 $this->alertStale($brand, $failing, $state);
             }
+            // Open gaps are re-alerted daily until support closes them.
+            foreach ($this->state($brand)->whereNotNull('gap_from') as $row) {
+                $this->alertGap($brand, (string) $row->short_code, Carbon::parse((string) $row->gap_from, 'UTC'), Carbon::parse((string) $row->gap_to, 'UTC'));
+            }
             $result['pulled'][$brand] = $r;
         }
 
         return $result;
+    }
+
+    /** @return Collection<string, object> keyed by shortcode without leading zeros */
+    private function state(string $brand): Collection
+    {
+        return DB::table('boda_pull_shortcodes')->where('brand', $brand)->get()->keyBy(fn (object $r): string => self::norm((string) $r->short_code));
+    }
+
+    private static function norm(string $code): string
+    {
+        return ltrim(trim($code), '0');
+    }
+
+    /** A window Pull can no longer return: kept open (widened, never narrowed) until support closes it. */
+    private function openGap(string $brand, string $code, Carbon $from, Carbon $to): void
+    {
+        $row = $this->state($brand)->get(self::norm($code));
+        $gapFrom = $row?->gap_from !== null ? Carbon::parse((string) $row->gap_from, 'UTC')->min($from) : $from;
+        $gapTo = $row?->gap_to !== null ? Carbon::parse((string) $row->gap_to, 'UTC')->max($to) : $to;
+        DB::table('boda_pull_shortcodes')->where('brand', $brand)->where('id', $row?->id)
+            ->update(['gap_from' => $gapFrom, 'gap_to' => $gapTo, 'updated_at' => now()]);
+        Log::error('boda paybill pull: gap past what Safaricom keeps', ['brand' => $brand, 'short_code' => $code]);
+    }
+
+    /** Support: the gap's window was checked against the statement (missing payments booked). */
+    public function closeGap(string $brand, string $code): bool
+    {
+        $row = $this->state($brand)->get(self::norm($code));
+
+        return $row !== null && $row->gap_from !== null
+            && DB::table('boda_pull_shortcodes')->where('id', $row->id)->update(['gap_from' => null, 'gap_to' => null, 'updated_at' => now()]) > 0;
     }
 
     /**
@@ -206,40 +252,65 @@ final class PaybillPull
     }
 
     /**
-     * The brand's Paybill and prompt shortcodes.
+     * The brand's Paybill and prompt shortcodes, current and earlier ones still listed.
      *
      * @return list<string>
      */
     public function codes(string $brand): array
     {
-        $codes = [];
-        foreach ([$this->payments->paybillShortCode($brand), $this->payments->shortCode($brand)] as $code) {
-            if ($code !== null) {
-                $codes[ltrim($code, '0')] = $code;
-            }
-        }
-
-        return array_values($codes);
+        return $this->payments->pullShortCodes($brand);
     }
 
-    /** @return list<mixed>|null null when a page went unanswered */
-    private function fetch(DarajaClient $client, string $code, Carbon $from, Carbon $to): ?array
+    /**
+     * Every row in the window, or null unless every page carried Pull's own answer.
+     * A window cut off at MAX_PAGES is split in halves, never taken as complete.
+     *
+     * @return list<mixed>|null
+     */
+    private function fetch(DarajaClient $client, string $code, Carbon $from, Carbon $to, int $depth = 0): ?array
     {
         $rows = [];
         for ($page = 0, $offset = 0; $page < self::MAX_PAGES; $page++) {
             $res = $client->pullQuery($code, self::nairobi($from), self::nairobi($to), $offset);
-            if ($res === null) {
+            if (! self::answered($res, $page)) {
                 return null;
             }
             $batch = PullTransactionImporter::rowsOf($res);
             if ($batch === []) {
-                break;
+                return $rows;
             }
             array_push($rows, ...$batch);
             $offset += count($batch);
         }
+        if ($depth >= self::MAX_SPLITS || $from->diffInSeconds($to) < 600) {
+            Log::warning('boda paybill pull: window too full to read whole', ['short_code' => $code]);
 
-        return $rows;
+            return null;
+        }
+        $mid = $from->copy()->addSeconds(intdiv((int) $from->diffInSeconds($to), 2));
+        $first = $this->fetch($client, $code, $from, $mid, $depth + 1);
+        $second = $first === null ? null : $this->fetch($client, $code, $mid, $to, $depth + 1);
+
+        return $second === null ? null : [...$first, ...$second];
+    }
+
+    /**
+     * Pull's own answer: ResponseCode 1000/1001, or on the first page the 500 body
+     * Safaricom gives a shortcode with no transactions. Never a gateway error
+     * (errorCode), a refused token or rate limit, or a body without ResponseCode.
+     *
+     * @param  array<string, mixed>|null  $res
+     */
+    private static function answered(?array $res, int $page): bool
+    {
+        if ($res === null || array_key_exists('errorCode', $res) || in_array((int) ($res['_http'] ?? 0), [401, 403, 429], true)) {
+            return false;
+        }
+        $code = trim((string) ($res['ResponseCode'] ?? ''));
+        $http = (int) ($res['_http'] ?? 200);
+
+        return (in_array($code, ['1000', '1001'], true) && $http < 500)
+            || ($code === '500' && $page === 0 && PullTransactionImporter::rowsOf($res) === []);
     }
 
     /**
@@ -341,19 +412,19 @@ final class PaybillPull
         ));
     }
 
-    /** The last fully answered pull ended more than 48h ago: what fell in between Pull can no longer return. */
-    private function alertGap(string $brand, string $code, Carbon $mark): void
+    /** An open gap: a window Pull can no longer return. Daily until support closes it. */
+    private function alertGap(string $brand, string $code, Carbon $from, Carbon $to): void
     {
-        Log::error('boda paybill pull: gap past what Safaricom keeps', ['brand' => $brand, 'short_code' => $code]);
         $this->alert(new PlatformEvent(
             event: 'boda.paybill.pull_gap',
             severity: 'critical',
             class: 'alert',
             title: 'Boda fee payments may be missing',
-            summary: "{$brand} shortcode {$code} was last fully pulled up to {$mark->toIso8601String()}, over ".self::MAX_HOURS.'h ago. Payments before then that Safaricom never confirmed must be found on the statement and booked by hand.',
+            summary: "{$brand} shortcode {$code} was never fully pulled from {$from->toIso8601String()} to {$to->toIso8601String()}, and Pull keeps only "
+                .self::MAX_HOURS.'h. Check the statement for BR/KP payments in that window we do not hold and record each with boda:book-paybill, then boda:close-pull-gap '."{$brand} {$code}.",
             brand: $brand,
             subject: ['type' => 'boda_paybill', 'id' => 'pull_gap'],
-            data: ['short_code' => $code, 'pulled_to' => $mark->toIso8601String()],
+            data: ['short_code' => $code, 'gap_from' => $from->toIso8601String(), 'gap_to' => $to->toIso8601String()],
             dedupeKey: "boda.paybill.pull_gap:{$brand}:{$code}",
             windowMinutes: 1440,
         ));
@@ -361,7 +432,7 @@ final class PaybillPull
 
     /**
      * Shortcodes not fully pulled now whose last full pull (or Pull registration,
-     * if never pulled) is over 2h old.
+     * if never pulled) is over 2h old, or that were never pulled nor registered.
      *
      * @param  list<string>  $failing
      * @param  Collection<string, object>  $state
@@ -369,9 +440,10 @@ final class PaybillPull
     private function alertStale(string $brand, array $failing, Collection $state): void
     {
         $stale = array_values(array_filter($failing, function (string $code) use ($state): bool {
-            $since = $state->get($code)?->pulled_to ?? $state->get($code)?->registered_at;
+            $row = $state->get(self::norm($code));
+            $since = $row?->pulled_to ?? $row?->registered_at;
 
-            return $since !== null && Carbon::parse((string) $since, 'UTC')->lt(now()->subHours(2));
+            return $since === null || Carbon::parse((string) $since, 'UTC')->lt(now()->subHours(2));
         }));
         if ($stale === []) {
             return;
@@ -381,7 +453,8 @@ final class PaybillPull
             severity: 'critical',
             class: 'alert',
             title: 'Boda fee Pull failing',
-            summary: "Daraja Pull has not fully answered for {$brand} (".implode(', ', $stale).') for over 2h. It catches up once it answers, up to '.self::MAX_HOURS.'h back; check Daraja and the error log.',
+            summary: "Daraja Pull has not fully answered for {$brand} (".implode(', ', $stale).') for over 2h. It catches up once it answers, up to '.self::MAX_HOURS
+                .'h back (older is alerted as a gap); check Daraja, the error log and boda:pull-paybill --register. An earlier shortcode can be delisted once pulled 48h past its change.',
             brand: $brand,
             subject: ['type' => 'boda_paybill', 'id' => 'pull_stale'],
             data: ['short_codes' => $stale],
