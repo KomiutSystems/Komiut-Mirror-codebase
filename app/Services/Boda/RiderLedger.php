@@ -10,6 +10,7 @@ use App\Models\Boda\BodaRider;
 use App\Models\Boda\BodaRiderLedgerEntry;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -280,6 +281,29 @@ final class RiderLedger
             'date' => $row->oldest !== null ? substr((string) $row->oldest, 0, 10) : null,
             'days' => (int) $row->days,
         ];
+    }
+
+    /**
+     * SQL for "rider r.id owes before today", the same test as owedBefore()'s
+     * cents > 0: an earlier day not fully paid, or debits beyond all credit.
+     * One binding: today's Nairobi date.
+     */
+    public static function owingSql(): string
+    {
+        return '(EXISTS (SELECT 1 FROM boda_rider_days d WHERE d.rider_id = r.id AND d.day < ? AND d.commission_cents > d.paid_cents)'
+            ." OR (SELECT COALESCE(ROUND(SUM(l.amount) * 100), 0) FROM boda_rider_ledger l WHERE l.rider_id = r.id AND l.kind <> 'cash_commission')"
+            .' < (SELECT COALESCE(SUM(a.amount_cents), 0) FROM boda_rider_allocations a WHERE a.rider_id = r.id))';
+    }
+
+    /**
+     * While the fee switch is on, keep riders (aliased r) owing an earlier day out
+     * of every "who is available" query: they get no offers until they pay.
+     */
+    public static function whereNotOwing(Builder $q): void
+    {
+        if (config('boda.commission_cap_enabled', false)) {
+            $q->whereRaw('NOT '.self::owingSql(), [CommissionPolicy::day(now())]);
+        }
     }
 
     /**

@@ -323,6 +323,7 @@ final class CommissionPayments
                 return false;
             }
 
+            $wasOwing = $this->ledger->owedBefore((int) $fresh->rider_id, CommissionPolicy::day(now()))['cents'] > 0;
             $reference = 'commission_payment:'.$fresh->id;
             $this->ledger->record((int) $fresh->rider_id, BodaRiderLedgerEntry::COMMISSION_PAYMENT, CommissionPolicy::kes((int) $fresh->amount_cents), $reference, note: $via);
             $ledgerId = (int) BodaRiderLedgerEntry::where('reference', $reference)->value('id');
@@ -335,6 +336,11 @@ final class CommissionPayments
                 'completed_at' => now(),
             ])->save();
             $this->ledger->settle((int) $fresh->rider_id);
+            // Hours online while blocked are not waiting: dispatch order restarts the wait now.
+            if ($wasOwing) {
+                DB::table('boda_rider_presence')->where('rider_id', $fresh->rider_id)->where('online', true)
+                    ->update(['online_since' => now(), 'updated_at' => now()]);
+            }
 
             return true;
         });

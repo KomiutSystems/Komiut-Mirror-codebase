@@ -57,6 +57,7 @@ final class DatabasePresenceIndex implements PresenceIndex
             ->where('r.class', $class->value)
             // Ready to ride: approved, documents verified and in date (checked here, in SQL).
             ->tap(fn ($q) => BodaRider::whereReadyToRide($q, 'r'))
+            ->tap(fn ($q) => RiderLedger::whereNotOwing($q))
             ->where('u.status', true)
             ->whereNull('u.deleted_at')
             ->where('p.online', true)

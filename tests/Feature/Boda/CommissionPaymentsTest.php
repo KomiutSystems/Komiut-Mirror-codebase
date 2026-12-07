@@ -518,4 +518,92 @@ final class CommissionPaymentsTest extends QueueTestCase
         $this->getJson(self::API.'/days?from=2026-12-06&to=2026-12-06')->assertOk()->assertJsonPath('days.0.payments', []);
         $this->getJson(self::API.'/commission/payments/'.$a->id)->assertJsonPath('payment.days', []);
     }
+
+    private function goOnline(BodaRider $rider): TestResponse
+    {
+        Sanctum::actingAs($rider->user);
+
+        return $this->postJson(self::API.'/online', ['latitude' => -1.2864, 'longitude' => 36.825]);
+    }
+
+    #[Test]
+    public function an_earlier_unpaid_day_keeps_the_rider_offline_until_it_is_paid(): void
+    {
+        $this->at('2026-12-05 10:00');
+        $rider = $this->makeRider();
+        $this->owe($rider, 100);
+        $this->goOnline($rider)->assertOk(); // today's own fee never blocks
+
+        $this->at('2026-12-06 09:00');
+        $this->goOnline($rider)->assertStatus(403)->assertJsonPath('reason', 'commission_unpaid')
+            ->assertJsonPath('amount', fn ($v): bool => (float) $v === 100.0)
+            ->assertJsonPath('currency', 'KES')->assertJsonPath('date', '2026-12-05');
+
+        config(['boda.commission_cap_enabled' => false]);
+        $this->goOnline($rider)->assertOk();
+        config(['boda.commission_cap_enabled' => true]);
+
+        $p = BodaCommissionPayment::findOrFail($this->pay($rider, 100)->assertStatus(202)->json('payment.id'));
+        $this->daraja($p, '0', 'TL4GATE');
+        $this->goOnline($rider)->assertOk();
+    }
+
+    #[Test]
+    public function a_rider_online_since_before_midnight_is_taken_offline_by_the_refusal_and_waits_afresh_after_paying(): void
+    {
+        $this->at('2026-12-05 21:00');
+        $rider = $this->makeRider();
+        $this->owe($rider, 100);
+        $this->goOnline($rider)->assertOk();
+
+        // Still online at 09:00 and paying: the wait restarts, the hours blocked don't count.
+        $this->at('2026-12-06 09:00');
+        $p = BodaCommissionPayment::findOrFail($this->pay($rider, 100)->assertStatus(202)->json('payment.id'));
+        $this->daraja($p, '0', 'TL4MORNING');
+        $this->assertSame(now()->toIso8601String(), Carbon::parse((string) DB::table('boda_rider_presence')->where('rider_id', $rider->id)->value('online_since'))->toIso8601String());
+
+        // Owing again from an earlier day and asking to go online: refused and taken offline.
+        $this->at('2026-12-06 10:00');
+        $this->owe($rider, 50);
+        $this->at('2026-12-07 09:00');
+        $this->goOnline($rider)->assertStatus(403)->assertJsonPath('reason', 'commission_unpaid');
+        $this->assertFalse((bool) DB::table('boda_rider_presence')->where('rider_id', $rider->id)->value('online'));
+    }
+
+    #[Test]
+    public function debt_not_tied_to_a_day_also_blocks(): void
+    {
+        $rider = $this->makeRider();
+        app(RiderLedger::class)->recordAdjustment($rider->id, -30.0, 'charge');
+        app(RiderLedger::class)->settle($rider->id);
+        $this->goOnline($rider)->assertStatus(403)->assertJsonPath('reason', 'commission_unpaid')
+            ->assertJsonPath('amount', fn ($v): bool => (float) $v === 30.0);
+
+        // The only rider nearby owes: the passenger is told at once, and the quote counts nobody.
+        $this->onlineNearPickup($rider, 0.3);
+        $r = $this->boda()->request($this->makePassenger(), $this->trip(), null);
+        $this->assertFalse($r->ok);
+        $this->assertSame('no_riders_nearby', $r->body['reason'] ?? null);
+    }
+
+    #[Test]
+    public function dispatch_skips_a_rider_owing_an_earlier_day(): void
+    {
+        $this->at('2026-12-05 10:00');
+        $owing = $this->makeRider();
+        $this->owe($owing, 50);
+        $today = $this->makeRider();
+
+        $this->at('2026-12-06 09:00');
+        $this->owe($today, 50); // today's fee: still offered rides
+        $this->onlineNearPickup($owing, 0.3);
+        $this->onlineNearPickup($today, 3.0);
+
+        // A pool of one: the owing rider must not take the only slot.
+        config(['boda.max_candidates' => 1, 'boda.dispatch.pool' => 1]);
+        $this->assertSame($today->id, (int) $this->pendingOffer($this->requestRide($this->makePassenger()))->rider_id);
+
+        config(['boda.commission_cap_enabled' => false]);
+        $this->assertSame($owing->id, (int) $this->pendingOffer($this->requestRide($this->makePassenger()))->rider_id);
+    }
 }

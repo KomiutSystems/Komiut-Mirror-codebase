@@ -9,6 +9,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Boda\BodaRide;
 use App\Models\Boda\BodaRider;
 use App\Models\Boda\BodaRiderLedgerEntry;
+use App\Models\Boda\BodaRiderPresence;
 use App\Services\Boda\CommissionPayments;
 use App\Services\Boda\CommissionPolicy;
 use App\Services\Boda\Dispatcher;
@@ -144,6 +145,7 @@ class RiderController extends Controller
      * @response 200 {"rider": {"id": 4, "status": "approved", "online": true, "latitude": -1.2864, "longitude": 36.825, "recorded_at": "2026-12-03T10:00:00+00:00"}}
      * @response 403 {"error": "Your rider application is still being reviewed.", "reason": "not_approved", "status": "pending"}
      * @response 403 {"error": "Your licence and insurance must be verified and in date before you can go online.", "reason": "not_ready_to_ride", "missing": ["insurance"]}
+     * @response 403 {"error": "Pay the fee for earlier days to go online.", "reason": "commission_unpaid", "amount": 168.0, "currency": "KES", "date": "2026-12-04"}
      */
     public function online(Request $request): JsonResponse
     {
@@ -157,6 +159,25 @@ class RiderController extends Controller
                 'reason' => 'not_ready_to_ride',
                 'missing' => $rider->missingForRide(),
             ], 403);
+        }
+        // An earlier day's fee must be paid first; today's own fee never blocks.
+        if (config('boda.commission_cap_enabled', false)) {
+            $owed = $this->ledger->owedBefore((int) $rider->id, CommissionPolicy::day(now()));
+            if ($owed['cents'] > 0) {
+                // Online since before midnight: off now, so the app and the server agree.
+                if (BodaRiderPresence::where('rider_id', $rider->id)->where('online', true)->exists()) {
+                    $this->presence->goOffline($rider);
+                    $this->dispatcher->withdrawForRider($rider, 'rider_offline');
+                }
+
+                return response()->json([
+                    'error' => 'Pay the fee for earlier days to go online.',
+                    'reason' => 'commission_unpaid',
+                    'amount' => CommissionPolicy::kes($owed['cents']),
+                    'currency' => config('boda.currency', 'KES'),
+                    'date' => $owed['date'],
+                ], 403);
+            }
         }
         if (config('boda.require_intro', false) && $rider->intro_seen_at === null) {
             return response()->json(['error' => 'Read the rider introduction before going online.', 'reason' => 'intro_not_seen'], 403);
