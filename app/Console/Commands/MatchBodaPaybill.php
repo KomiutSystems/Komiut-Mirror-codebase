@@ -11,7 +11,9 @@ use Illuminate\Console\Command;
 /** Support: credit an unmatched Paybill payment (wrong account typed) to the rider who made it. */
 class MatchBodaPaybill extends Command
 {
-    protected $signature = 'boda:match-paybill {trans_id : the M-Pesa code} {rider : boda rider id}';
+    protected $signature = 'boda:match-paybill {trans_id : the M-Pesa code} {rider : boda rider id}
+        {--as-new : book it as a new Paybill payment by the rider, never onto a prompt (a second payment, statement checked)}
+        {--any-shortcode : accept a payment to an unlisted shortcode that came on the brand C2B URL}';
 
     protected $description = 'Attach an unmatched boda fee Paybill payment to a rider and settle it';
 
@@ -23,7 +25,7 @@ class MatchBodaPaybill extends Command
 
             return self::FAILURE;
         }
-        $result = $payments->matchPaybill((string) $this->argument('trans_id'), $rider);
+        $result = $payments->matchPaybill((string) $this->argument('trans_id'), $rider, (bool) $this->option('as-new'), (bool) $this->option('any-shortcode'));
         if (is_string($result)) {
             $this->error($result);
 

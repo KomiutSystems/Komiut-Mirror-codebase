@@ -9,6 +9,7 @@ use App\Models\InvoicePayment;
 use App\Models\Mpesa;
 use App\Models\RefusedCallback;
 use App\Models\Transaction;
+use App\Services\Boda\CommissionPayments;
 use App\Support\Http\SecretPath;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Http\Kernel as HttpKernel;
@@ -151,9 +152,10 @@ class ReplayRefusedCallbacks extends Command
         if (preg_match('#/boda/commission/c2b/[^/]+/confirmation$#', $path)) {
             $ref = strtoupper($ref);
 
-            // Recorded: credited to its payment, or kept for support with a reason.
+            // Recorded: credited to its payment, or kept for support with a reason (unrouted is not one).
             $kept = DB::table('boda_paybill_confirmations as c')->leftJoin('boda_commission_payments as p', 'p.id', '=', 'c.payment_id')
-                ->where('c.trans_id', $ref)->where(fn ($q) => $q->whereNotNull('p.ledger_id')->orWhereNotNull('c.reason'))->exists();
+                ->where('c.trans_id', $ref)->where(fn ($q) => $q->whereNotNull('p.ledger_id')
+                    ->orWhere(fn ($q) => $q->whereNotNull('c.reason')->where('c.reason', '<>', CommissionPayments::UNROUTED)))->exists();
 
             return $kept
                 ? [true, "boda fee payment {$ref} recorded"]

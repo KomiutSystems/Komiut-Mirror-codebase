@@ -10,6 +10,8 @@ use App\Models\Boda\BodaRider;
 use App\Models\Boda\BodaRiderLedgerEntry;
 use App\Models\User;
 use App\Services\Mpesa\DarajaClient;
+use App\Services\Platform\PlatformEvent;
+use App\Services\Platform\PlatformNotifier;
 use App\Support\Phone;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -45,6 +47,12 @@ final class CommissionPayments
 
     /** failure on a prompt closed because its money already sits on another payment: never settles. */
     private const DUPLICATE = 'duplicate';
+
+    /** A kept confirmation not yet routed: recovery routes it again. Not a support reason. */
+    public const UNROUTED = 'unrouted';
+
+    /** Minutes a confirmation may stay unrouted before support is alerted. */
+    private const UNROUTED_ALERT_MINUTES = 5;
 
     public function __construct(private readonly RiderLedger $ledger) {}
 
@@ -137,6 +145,20 @@ final class CommissionPayments
         return $code !== '' ? $code : $this->shortCode($brand);
     }
 
+    /**
+     * Shortcodes whose confirmations this brand credits, without leading zeros:
+     * the Paybill, the prompt's own, and earlier Paybills still registered to its URL.
+     *
+     * @return list<string>
+     */
+    public function paybillShortCodes(string $brand): array
+    {
+        $previous = config("boda.commission_payments.brands.{$brand}.previous_paybill_short_codes");
+        $codes = [$this->paybillShortCode($brand), $this->shortCode($brand), ...(is_array($previous) ? $previous : explode(',', (string) $previous))];
+
+        return array_values(array_unique(array_filter(array_map(fn ($c): string => ltrim(trim((string) $c), '0'), $codes), fn (string $c): bool => $c !== '')));
+    }
+
     private function c2bSecret(string $brand): ?string
     {
         return self::usableSecret(config("boda.commission_payments.brands.{$brand}.c2b_secret"));
@@ -198,11 +220,13 @@ final class CommissionPayments
 
             return 'invalid';
         }
-        $expected = $this->paybillShortCode($brand);
-        $wrongCode = $expected === null || ltrim(trim((string) ($fields['BusinessShortCode'] ?? '')), '0') !== ltrim($expected, '0');
-        $row = $this->keep($brand, $fields, $wrongCode ? 'wrong_shortcode' : null);
+        $wrongCode = ! in_array(ltrim(trim((string) ($fields['BusinessShortCode'] ?? '')), '0'), $this->paybillShortCodes($brand), true);
+        $row = $this->keep($brand, $fields, $wrongCode ? 'wrong_shortcode' : self::UNROUTED);
         if ($wrongCode) {
             Log::warning('boda paybill: confirmation for another shortcode, kept', ['brand' => $brand, 'trans_id' => $transId]);
+            if ($row !== null && $row->payment_id === null) {
+                $this->alertKept($row, 'wrong_shortcode');
+            }
 
             return 'wrong_shortcode';
         }
@@ -212,7 +236,8 @@ final class CommissionPayments
 
     /**
      * Keep a confirmation whole: one row per TransID, the first copy wins. $brand
-     * is '' when it came on a URL no brand's secret matches.
+     * is '' when it came on a URL no brand's secret matches. A row to route is kept
+     * as unrouted, so one whose routing never finished is still seen and retried.
      *
      * @param  array<string, mixed>  $fields
      */
@@ -233,7 +258,7 @@ final class CommissionPayments
             'paid_at' => $this->timeOrNull($fields['TransTime'] ?? null), 'payload' => json_encode($fields),
             'created_at' => now(), 'updated_at' => now(),
         ]);
-        if ($reason !== null) {
+        if ($reason !== null && $reason !== self::UNROUTED) {
             // The account is often a phone number or ID: support reads it from the table.
             Log::warning('boda paybill: payment kept for support', ['brand' => $brand, 'trans_id' => $transId, 'reason' => $reason]);
         }
@@ -244,18 +269,20 @@ final class CommissionPayments
     /**
      * Support attaching a kept payment to the rider who made it. Goes through the
      * same routing as Safaricom's own delivery: a prompt's transaction still lands
-     * only on that prompt.
+     * only on that prompt. $asNew books it as the rider's own Paybill payment, never
+     * a prompt's (support has checked the statement); $anyShortCode takes a payment
+     * to an unlisted shortcode that came on this brand's own secret URL.
      */
-    public function matchPaybill(string $transId, BodaRider $rider): BodaCommissionPayment|string
+    public function matchPaybill(string $transId, BodaRider $rider, bool $asNew = false, bool $anyShortCode = false): BodaCommissionPayment|string
     {
         $row = DB::table('boda_paybill_confirmations')->where('trans_id', strtoupper(trim($transId)))->first();
         if ($row === null) {
             return 'not_found';
         }
         $brand = (string) $rider->brand;
-        $code = $this->paybillShortCode($brand);
-        if (((string) $row->brand !== '' && (string) $row->brand !== $brand)
-            || $code === null || ltrim((string) $row->short_code, '0') !== ltrim($code, '0') || (int) $row->amount_cents <= 0) {
+        $codeOk = in_array(ltrim(trim((string) $row->short_code), '0'), $this->paybillShortCodes($brand), true)
+            || ($anyShortCode && (string) $row->brand === $brand);
+        if (((string) $row->brand !== '' && (string) $row->brand !== $brand) || ! $codeOk || (int) $row->amount_cents <= 0) {
             return 'other_brand';
         }
         if ($row->payment_id !== null && BodaCommissionPayment::whereKey($row->payment_id)->whereNotNull('ledger_id')->exists()) {
@@ -266,7 +293,7 @@ final class CommissionPayments
             $row = DB::table('boda_paybill_confirmations')->where('id', $row->id)->first();
         }
 
-        $outcome = $this->route($row, $rider);
+        $outcome = $this->route($row, $rider, $asNew);
         $paymentId = DB::table('boda_paybill_confirmations')->where('id', $row->id)->value('payment_id');
         if ($paymentId === null) {
             return $outcome;
@@ -281,10 +308,10 @@ final class CommissionPayments
      * Re-entrant: a link already made is followed, never made again. $forRider is
      * support naming the rider (match-paybill); null is Safaricom's delivery.
      */
-    private function route(object $row, ?BodaRider $forRider): string
+    private function route(object $row, ?BodaRider $forRider, bool $asNew = false): string
     {
         if ($row->payment_id === null) {
-            $linked = $this->link($row, $forRider);
+            $linked = $this->link($row, $forRider, $asNew);
             if (is_string($linked)) {
                 return $linked;
             }
@@ -303,11 +330,12 @@ final class CommissionPayments
     }
 
     /** Links the confirmation to its payment row (made here if need be), or says why not. */
-    private function link(object $row, ?BodaRider $forRider): ?string
+    private function link(object $row, ?BodaRider $forRider, bool $asNew = false): ?string
     {
-        $prompt = $this->promptFor($row);
+        $asNew = $asNew && $forRider !== null;
+        $prompt = $asNew ? null : $this->promptFor($row);
         $promptId = self::paymentIdFromAccount((string) $row->account);
-        if ($prompt === null && $promptId !== null && $row->paid_at === null
+        if (! $asNew && $prompt === null && $promptId !== null && $row->paid_at === null
             && BodaCommissionPayment::whereKey($promptId)->where('via', BodaCommissionPayment::STK)->exists()) {
             // No TransTime: can't tell the prompt's own transaction from a new one.
             $this->markKept($row, 'prompt_mismatch');
@@ -336,6 +364,12 @@ final class CommissionPayments
                 $p = BodaCommissionPayment::whereKey($prompt->id)->lockForUpdate()->first();
                 if ($p->failure === self::DUPLICATE) {
                     $this->markKept($fresh, 'prompt_mismatch');
+
+                    return 'unmatched';
+                }
+                if ($p->mpesa_receipt === null && $p->ledger_id !== null) {
+                    // Settled on stkQuery alone: nothing proves this transaction is the prompt's own.
+                    $this->markKept($fresh, 'prompt_settled_unverified');
 
                     return 'unmatched';
                 }
@@ -382,9 +416,9 @@ final class CommissionPayments
     }
 
     /**
-     * The prompt whose own transaction this is: account KP<id>, same brand and
-     * amount, paid while that prompt was on the phone. A KP account reused later
-     * is a new payment, never this prompt's.
+     * The prompt whose own transaction this is: account KP<id>, same brand,
+     * shortcode and amount, paid while that prompt was on the phone. A KP account
+     * reused later, or typed on another shortcode, is a new payment, never this prompt's.
      */
     private function promptFor(object $row): ?BodaCommissionPayment
     {
@@ -393,7 +427,8 @@ final class CommissionPayments
             return null;
         }
         $p = BodaCommissionPayment::whereKey($id)->where('brand', (string) $row->brand)->where('via', BodaCommissionPayment::STK)->first();
-        if ($p === null || (int) $p->amount_cents !== (int) $row->amount_cents) {
+        $code = ltrim(trim((string) $p?->short_code), '0');
+        if ($p === null || (int) $p->amount_cents !== (int) $row->amount_cents || $code === '' || $code !== ltrim(trim((string) $row->short_code), '0')) {
             return null;
         }
         $paidAt = Carbon::parse((string) $row->paid_at, 'UTC');
@@ -405,8 +440,41 @@ final class CommissionPayments
 
     private function markKept(object $row, string $reason): void
     {
-        DB::table('boda_paybill_confirmations')->where('id', $row->id)->whereNull('payment_id')->update(['reason' => $reason, 'updated_at' => now()]);
-        Log::warning('boda paybill: payment kept for support', ['brand' => $row->brand, 'trans_id' => $row->trans_id, 'reason' => $reason]);
+        if (DB::table('boda_paybill_confirmations')->where('id', $row->id)->whereNull('payment_id')->update(['reason' => $reason, 'updated_at' => now()]) > 0) {
+            Log::warning('boda paybill: payment kept for support', ['brand' => $row->brand, 'trans_id' => $row->trans_id, 'reason' => $reason]);
+            $this->alertKept($row, $reason);
+        }
+    }
+
+    /** Support hears of every payment nothing credited, once per transaction. Sent after commit. */
+    private function alertKept(object $row, string $reason): void
+    {
+        $brand = (string) $row->brand;
+        $transId = (string) $row->trans_id;
+        $amount = CommissionPolicy::kes((int) $row->amount_cents);
+        $this->alert(new PlatformEvent(
+            event: 'boda.paybill.kept',
+            severity: 'high',
+            class: 'alert',
+            title: 'Boda fee payment not credited',
+            summary: "M-Pesa {$transId} (KES {$amount}) was kept, not credited: {$reason}. Check the statement, then boda:match-paybill.",
+            brand: $brand !== '' ? $brand : null,
+            subject: ['type' => 'boda_paybill', 'id' => $transId],
+            data: ['trans_id' => $transId, 'reason' => $reason, 'amount' => $amount],
+            dedupeKey: 'boda.paybill.kept:'.$transId,
+            windowMinutes: 1440,
+        ));
+    }
+
+    private function alert(PlatformEvent $event): void
+    {
+        DB::afterCommit(function () use ($event): void {
+            try {
+                app(PlatformNotifier::class)->dispatch($event);
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        });
     }
 
     /** @param  array<string, mixed>  $fields */
@@ -593,6 +661,9 @@ final class CommissionPayments
 
                     return $payment->refresh();
                 }
+                if ($payment->mpesa_receipt !== null && $payment->mpesa_receipt !== $receipt) {
+                    $this->keepOtherReceipt($payment, $receipt, $items, $callback);
+                }
             }
             if ($this->verified($payment->refresh())) {
                 $this->settle($payment, $receipt !== '' ? $receipt : null, $paidAt, 'stk_callback');
@@ -614,14 +685,15 @@ final class CommissionPayments
 
     /**
      * Recovery settles on stkQuery, which carries no receipt: a success callback
-     * arriving afterwards still fills it in.
+     * arriving afterwards still fills it in, and takes the kept confirmation of
+     * that transaction. A receipt other than the one held is kept for support.
      *
      * @param  array<string, mixed>  $callback
      */
     private function lateReceipt(BodaCommissionPayment $payment, array $callback): void
     {
-        if ($payment->mpesa_receipt !== null || (string) ($callback['ResultCode'] ?? '') !== '0'
-            || trim((string) ($callback['CheckoutRequestID'] ?? '')) !== (string) $payment->rail_reference) {
+        $checkout = trim((string) ($callback['CheckoutRequestID'] ?? ''));
+        if ((string) ($callback['ResultCode'] ?? '') !== '0' || ($payment->rail_reference !== null && $checkout !== $payment->rail_reference)) {
             return;
         }
         $items = $this->items((array) ($callback['CallbackMetadata']['Item'] ?? []));
@@ -629,11 +701,57 @@ final class CommissionPayments
         if ($receipt === '') {
             return;
         }
+        if ($payment->mpesa_receipt !== null) {
+            if ($payment->mpesa_receipt !== $receipt) {
+                $this->keepOtherReceipt($payment, $receipt, $items, $callback);
+            }
+
+            return;
+        }
+        if ($payment->rail_reference === null) {
+            return;
+        }
         $updated = BodaCommissionPayment::whereKey($payment->id)->whereNull('mpesa_receipt')
             ->whereNotExists(fn ($q) => $q->from('boda_commission_payments as o')->where('o.mpesa_receipt', $receipt))
             ->update(['mpesa_receipt' => $receipt, 'paid_at' => $this->time($items['TransactionDate'] ?? null)]);
         if ($updated > 0) {
             $this->announce($payment->refresh());
+            $row = DB::table('boda_paybill_confirmations')->where('trans_id', strtoupper($receipt))->whereNull('payment_id')
+                ->where('brand', (string) $payment->brand)->whereIn('reason', ['prompt_settled_unverified', self::UNROUTED])->first();
+            if ($row !== null) {
+                try {
+                    $this->route($row, null);
+                } catch (\Throwable $e) {
+                    Log::error('boda paybill: linking a kept confirmation to its prompt failed', ['payment_id' => $payment->id, 'exception' => $e::class]);
+                }
+            }
+        }
+    }
+
+    /**
+     * A prompt's success callback naming a transaction other than the one its row
+     * holds: real money the row can't take. Kept as second_payment, never credited
+     * here. The prompt's amount, not the callback's: the body is unauthenticated.
+     *
+     * @param  array<string, mixed>  $items
+     * @param  array<string, mixed>  $payload
+     */
+    private function keepOtherReceipt(BodaCommissionPayment $payment, string $receipt, array $items, array $payload): void
+    {
+        $transId = strtoupper(trim($receipt));
+        if (preg_match('/^[A-Z0-9]{1,32}$/', $transId) !== 1 || $transId === strtoupper((string) $payment->mpesa_receipt)
+            || BodaCommissionPayment::where('mpesa_receipt', $transId)->exists()) {
+            return;
+        }
+        $row = [
+            'brand' => (string) $payment->brand, 'reason' => 'second_payment', 'trans_id' => $transId, 'account' => self::promptAccount($payment),
+            'amount_cents' => (int) $payment->amount_cents, 'msisdn' => mb_substr((string) ($items['PhoneNumber'] ?? ''), 0, 128) ?: null,
+            'short_code' => $payment->short_code, 'paid_at' => $this->timeOrNull($items['TransactionDate'] ?? null),
+            'payload' => json_encode($payload), 'created_at' => now(), 'updated_at' => now(),
+        ];
+        if (DB::table('boda_paybill_confirmations')->insertOrIgnore($row) > 0) {
+            Log::error('boda commission: a second M-Pesa transaction for one prompt, kept for support', ['payment_id' => $payment->id, 'trans_id' => $transId]);
+            $this->alertKept((object) $row, 'second_payment');
         }
     }
 
@@ -679,8 +797,9 @@ final class CommissionPayments
                 return false;
             }
             if ($fresh->mpesa_receipt !== null && $receipt !== null && $receipt !== $fresh->mpesa_receipt) {
-                // The receipt already held wins: one payment, one transaction.
+                // The receipt already held wins: one payment, one transaction. The other is kept for support.
                 Log::error('boda commission: a second receipt for one payment, kept the first', ['payment_id' => $fresh->id]);
+                $this->keepOtherReceipt($fresh, $receipt, ['TransactionDate' => $paidAt?->copy()->setTimezone('Africa/Nairobi')->format('YmdHis')], ['via' => $via]);
             }
             $receipt = $fresh->mpesa_receipt ?? $receipt;
             if ($receipt !== null && BodaCommissionPayment::where('mpesa_receipt', $receipt)->whereKeyNot($fresh->id)->exists()) {
@@ -760,6 +879,34 @@ final class CommissionPayments
     {
         $out = ['recovered' => 0, 'closed' => 0, 'failures' => 0, 'deferred' => 0];
         $now = now();
+
+        // Kept but never routed (the worker died, or routing threw): routed again, first, so a
+        // prompt's own confirmation lands before receipt-less recovery settles that prompt.
+        $stranded = DB::table('boda_paybill_confirmations')->whereNull('payment_id')->where('reason', self::UNROUTED)->where('brand', '<>', '')
+            ->where('updated_at', '<', $now->copy()->subMinute())->orderBy('id')->limit(200)->get();
+        foreach ($stranded as $row) {
+            try {
+                $out['recovered'] += (int) ($this->route($row, null) === 'settled');
+            } catch (\Throwable $e) {
+                $out['failures']++;
+                Log::error('boda paybill: routing a kept confirmation failed again, continuing', ['trans_id' => $row->trans_id, 'exception' => $e::class]);
+            }
+        }
+        $old = DB::table('boda_paybill_confirmations')->whereNull('payment_id')->where('reason', self::UNROUTED)
+            ->where('created_at', '<', $now->copy()->subMinutes(self::UNROUTED_ALERT_MINUTES))->count();
+        if ($old > 0) {
+            $this->alert(new PlatformEvent(
+                event: 'boda.paybill.unrouted',
+                severity: 'critical',
+                class: 'alert',
+                title: 'Boda fee payments not routed',
+                summary: "{$old} confirmed rider fee payment(s) could not be routed for over ".self::UNROUTED_ALERT_MINUTES.' minutes. Recovery keeps retrying; check the error log.',
+                subject: ['type' => 'boda_paybill', 'id' => 'unrouted'],
+                data: ['count' => $old],
+                dedupeKey: 'boda.paybill.unrouted',
+                windowMinutes: 60,
+            ));
+        }
 
         // Confirmed by Safaricom but not settled (settling failed): the confirmation is the proof, no query needed.
         $proven = DB::table('boda_paybill_confirmations as c')->join('boda_commission_payments as p', 'p.id', '=', 'c.payment_id')

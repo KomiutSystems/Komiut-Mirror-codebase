@@ -31,8 +31,9 @@ return new class extends Migration
             $table->timestamp('paid_at')->nullable();
             $table->json('payload');
             $table->foreignId('payment_id')->nullable()->constrained('boda_commission_payments');
-            // no_rider, prompt_mismatch, second_payment, unknown_url, wrong_shortcode
-            $table->string('reason', 24)->nullable();
+            // unrouted (not yet routed: recovery retries it), no_rider, prompt_mismatch,
+            // prompt_settled_unverified, second_payment, unknown_url, wrong_shortcode
+            $table->string('reason', 32)->nullable();
             $table->timestamps();
             $table->index(['brand', 'created_at']);
         });
