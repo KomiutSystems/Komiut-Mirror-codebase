@@ -316,6 +316,9 @@ final class CallbackBodyOnlyTest extends QueueTestCase
         $this->withServerVariables(['REMOTE_ADDR' => '196.28.11.2'])
             ->call('POST', '/api/mpesa/confirmation_new', [], [], [], ['CONTENT_TYPE' => 'text/xml'], '')
             ->assertOk()->assertSee('FAIL');
+        $this->withServerVariables(['REMOTE_ADDR' => '196.28.11.2'])
+            ->call('POST', '/api/mpesa/confirmation_new', [], [], [], ['CONTENT_TYPE' => 'text/xml'], '<soapenv:Envelope><broken')
+            ->assertOk()->assertSee('FAIL');
     }
 
     #[Test]

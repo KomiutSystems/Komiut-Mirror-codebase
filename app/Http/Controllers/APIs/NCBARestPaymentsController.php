@@ -73,7 +73,11 @@ class NCBARestPaymentsController extends Controller
     public function mpesaNewPayments(Request $request)
     {
         $soapResponse = $request->getContent();
-        $xmlObject = simplexml_load_string($soapResponse);
+        // Bad XML is a FAIL answer, not a libxml warning turned into a 500.
+        $previous = libxml_use_internal_errors(true);
+        $xmlObject = trim($soapResponse) === '' ? false : simplexml_load_string($soapResponse);
+        libxml_clear_errors();
+        libxml_use_internal_errors($previous);
         $jsonString = json_encode($xmlObject);
         $jsonObject = json_decode($jsonString);
 
