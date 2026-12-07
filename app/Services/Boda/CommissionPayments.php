@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Services\Mpesa\DarajaClient;
 use App\Support\Phone;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -65,10 +66,179 @@ final class CommissionPayments
         );
     }
 
+    /**
+     * Whether the fee is collected in the app for this brand: the switch is on and
+     * riders have a way to pay (a complete prompt setup, or Paybill). Off, the app
+     * shows no fee screens and nobody is blocked for owing.
+     */
+    public static function gateOn(string $brand): bool
+    {
+        if (! config('boda.commission_cap_enabled', false)) {
+            return false;
+        }
+        $c = (array) config("boda.commission_payments.brands.{$brand}", []);
+        $set = fn (string $k): bool => trim((string) ($c[$k] ?? '')) !== '';
+        $stk = $set('short_code') && $set('consumer_key') && $set('consumer_secret') && $set('pass_key');
+        $paybill = ($set('paybill_short_code') || $set('short_code')) && strlen(trim((string) ($c['c2b_secret'] ?? ''))) >= 32;
+
+        return $stk || $paybill;
+    }
+
     /** What the rider types as the account on a Paybill payment, and what an STK prompt carries. */
     public static function account(BodaRider $rider): string
     {
         return 'BR'.$rider->id;
+    }
+
+    /** The rider id in a Paybill account as typed: "BR12", "br 12", "BR-012". */
+    public static function riderIdFromAccount(string $typed): ?int
+    {
+        $ref = strtoupper((string) preg_replace('/[^A-Za-z0-9]/', '', $typed));
+
+        return preg_match('/^BR0*([1-9]\d{0,11})$/', $ref, $m) === 1 ? (int) $m[1] : null;
+    }
+
+    /** The shortcode riders pay to by hand; the prompt's own unless set apart. */
+    public function paybillShortCode(string $brand): ?string
+    {
+        $code = trim((string) config("boda.commission_payments.brands.{$brand}.paybill_short_code"));
+
+        return $code !== '' ? $code : $this->shortCode($brand);
+    }
+
+    private function c2bSecret(string $brand): ?string
+    {
+        $secret = trim((string) config("boda.commission_payments.brands.{$brand}.c2b_secret"));
+
+        return strlen($secret) >= 32 ? $secret : null;
+    }
+
+    /** me.commission.paybill: null until the brand takes Paybill payments. */
+    public function paybill(BodaRider $rider): ?array
+    {
+        $code = $this->paybillShortCode((string) $rider->brand);
+
+        return $code !== null && $this->c2bSecret((string) $rider->brand) !== null
+            ? ['business_number' => $code, 'account' => self::account($rider)]
+            : null;
+    }
+
+    /** Which brand's C2B confirmation URL this secret belongs to, or null. */
+    public function brandForC2bSecret(string $candidate): ?string
+    {
+        $match = null;
+        foreach (array_keys((array) config('boda.commission_payments.brands', [])) as $brand) {
+            $secret = $this->c2bSecret((string) $brand);
+            if ($secret !== null && hash_equals($secret, $candidate)) {
+                $match = (string) $brand;
+            }
+        }
+
+        return $match;
+    }
+
+    public function c2bConfirmationUrl(string $brand): ?string
+    {
+        $secret = $this->c2bSecret($brand);
+
+        return $secret === null ? null : url('/api/boda/commission/c2b/'.$secret.'/confirmation');
+    }
+
+    public function c2bValidationUrl(string $brand): ?string
+    {
+        $secret = $this->c2bSecret($brand);
+
+        return $secret === null ? null : url('/api/boda/commission/c2b/'.$secret.'/validation');
+    }
+
+    /**
+     * Safaricom's C2B confirmation of a Paybill payment to the brand's shortcode,
+     * already authenticated by the secret in its URL. Settles like a prompt; an
+     * account matching no rider is kept for support. One TransID, one payment.
+     *
+     * @param  array<string, mixed>  $fields
+     * @return string settled|duplicate|unmatched|wrong_shortcode|invalid
+     */
+    public function recordPaybill(string $brand, array $fields): string
+    {
+        $transId = strtoupper(trim((string) ($fields['TransID'] ?? '')));
+        $cents = CommissionPolicy::cents((float) ($fields['TransAmount'] ?? 0));
+        if ($transId === '' || strlen($transId) > 32 || $cents <= 0) {
+            Log::warning('boda paybill: confirmation without a usable TransID or amount', ['brand' => $brand, 'trans_id' => $transId]);
+
+            return 'invalid';
+        }
+        $expected = $this->paybillShortCode($brand);
+        if ($expected === null || ltrim(trim((string) ($fields['BusinessShortCode'] ?? '')), '0') !== ltrim($expected, '0')) {
+            Log::warning('boda paybill: confirmation for another shortcode', ['brand' => $brand, 'trans_id' => $transId]);
+
+            return 'wrong_shortcode';
+        }
+        if (BodaCommissionPayment::where('mpesa_receipt', $transId)->exists()
+            || DB::table('boda_paybill_unmatched')->where('trans_id', $transId)->exists()) {
+            return 'duplicate';
+        }
+
+        $paidAt = $this->time($fields['TransTime'] ?? null);
+        $account = trim((string) ($fields['BillRefNumber'] ?? ''));
+        $riderId = self::riderIdFromAccount($account);
+        $rider = $riderId === null ? null : BodaRider::whereKey($riderId)->where('brand', $brand)->first();
+        if ($rider === null) {
+            DB::table('boda_paybill_unmatched')->insertOrIgnore([
+                'brand' => $brand, 'trans_id' => $transId, 'account' => mb_substr($account, 0, 64), 'amount_cents' => $cents,
+                'msisdn' => mb_substr((string) ($fields['MSISDN'] ?? ''), 0, 128) ?: null, 'short_code' => $expected,
+                'paid_at' => $paidAt, 'payload' => json_encode($fields), 'created_at' => now(), 'updated_at' => now(),
+            ]);
+            Log::warning('boda paybill: account matches no rider, kept for support', ['brand' => $brand, 'trans_id' => $transId, 'account' => $account]);
+
+            return 'unmatched';
+        }
+
+        try {
+            $payment = BodaCommissionPayment::create([
+                'brand' => $brand, 'rider_id' => $rider->id, 'amount_cents' => $cents,
+                'phone' => Phone::msisdn((string) ($fields['MSISDN'] ?? '')), 'via' => BodaCommissionPayment::PAYBILL,
+                'status' => BodaCommissionPayment::PENDING, 'short_code' => $expected,
+                'mpesa_receipt' => $transId, 'paid_at' => $paidAt,
+            ]);
+        } catch (UniqueConstraintViolationException) {
+            return 'duplicate';
+        }
+        // A failure here leaves the row pending with its receipt; recover() settles it.
+        $this->settle($payment, $transId, $paidAt, 'paybill');
+
+        return 'settled';
+    }
+
+    /** Support attaching an unmatched Paybill payment to the rider who made it. */
+    public function matchPaybill(string $transId, BodaRider $rider): BodaCommissionPayment|string
+    {
+        $row = DB::table('boda_paybill_unmatched')->where('trans_id', strtoupper(trim($transId)))->first();
+        if ($row === null) {
+            return 'not_found';
+        }
+        if ($row->payment_id !== null) {
+            return 'already_matched';
+        }
+        if ((string) $row->brand !== (string) $rider->brand) {
+            return 'other_brand';
+        }
+
+        $payment = DB::transaction(function () use ($row, $rider): BodaCommissionPayment {
+            $payment = BodaCommissionPayment::create([
+                'brand' => $row->brand, 'rider_id' => $rider->id, 'amount_cents' => (int) $row->amount_cents,
+                'phone' => Phone::msisdn((string) $row->msisdn), 'via' => BodaCommissionPayment::PAYBILL,
+                'status' => BodaCommissionPayment::PENDING, 'short_code' => $row->short_code,
+                'mpesa_receipt' => $row->trans_id, 'paid_at' => $row->paid_at,
+            ]);
+            DB::table('boda_paybill_unmatched')->where('id', $row->id)->whereNull('payment_id')
+                ->update(['payment_id' => $payment->id, 'updated_at' => now()]) === 1 || throw new \RuntimeException('matched twice');
+
+            return $payment;
+        });
+        $this->settle($payment, (string) $row->trans_id, null, 'paybill');
+
+        return $payment->refresh();
     }
 
     /**
@@ -92,7 +262,7 @@ final class CommissionPayments
 
         $result = DB::transaction(function () use ($rider, $shillings, $msisdn, $idempotencyKey): DispatchResult|BodaCommissionPayment {
             $this->ledger->lockRider((int) $rider->id);
-            $pending = BodaCommissionPayment::where('rider_id', $rider->id)->where('status', BodaCommissionPayment::PENDING)
+            $pending = BodaCommissionPayment::where('rider_id', $rider->id)->where('via', BodaCommissionPayment::STK)->where('status', BodaCommissionPayment::PENDING)
                 ->where('created_at', '>', now()->subSeconds(self::promptSeconds()))->orderByDesc('id')->first();
             if ($pending !== null) {
                 return DispatchResult::refused(409, 'An M-Pesa prompt is already on its way to your phone.', 'payment_pending', ['payment' => $this->view($pending)]);
@@ -323,7 +493,6 @@ final class CommissionPayments
                 return false;
             }
 
-            $wasOwing = $this->ledger->owedBefore((int) $fresh->rider_id, CommissionPolicy::day(now()))['cents'] > 0;
             $reference = 'commission_payment:'.$fresh->id;
             $this->ledger->record((int) $fresh->rider_id, BodaRiderLedgerEntry::COMMISSION_PAYMENT, CommissionPolicy::kes((int) $fresh->amount_cents), $reference, note: $via);
             $ledgerId = (int) BodaRiderLedgerEntry::where('reference', $reference)->value('id');
@@ -336,11 +505,6 @@ final class CommissionPayments
                 'completed_at' => now(),
             ])->save();
             $this->ledger->settle((int) $fresh->rider_id);
-            // Hours online while blocked are not waiting: dispatch order restarts the wait now.
-            if ($wasOwing) {
-                DB::table('boda_rider_presence')->where('rider_id', $fresh->rider_id)->where('online', true)
-                    ->update(['online_since' => now(), 'updated_at' => now()]);
-            }
 
             return true;
         });
@@ -359,7 +523,7 @@ final class CommissionPayments
      */
     public function expire(): int
     {
-        $stale = BodaCommissionPayment::whereNull('ledger_id')->whereNull('mpesa_receipt')
+        $stale = BodaCommissionPayment::where('via', BodaCommissionPayment::STK)->whereNull('ledger_id')->whereNull('mpesa_receipt')
             ->whereIn('status', [BodaCommissionPayment::PENDING, BodaCommissionPayment::TIMED_OUT])
             ->where(fn (Builder $q) => $q
                 ->where(fn (Builder $q) => $q->whereNull('rail_reference')->where('created_at', '<', now()->subMinutes(self::unclaimedMinutes())))
@@ -373,7 +537,7 @@ final class CommissionPayments
             }
         }
 
-        $ids = BodaCommissionPayment::where('status', BodaCommissionPayment::PENDING)->whereNull('ledger_id')
+        $ids = BodaCommissionPayment::where('via', BodaCommissionPayment::STK)->where('status', BodaCommissionPayment::PENDING)->whereNull('ledger_id')
             ->where('created_at', '<', now()->subSeconds((int) config('boda.commission_payments.expire_seconds', 150)))
             ->orderBy('id')->limit(500)->pluck('id');
         $n = 0;
@@ -400,6 +564,20 @@ final class CommissionPayments
     {
         $out = ['recovered' => 0, 'closed' => 0, 'failures' => 0, 'deferred' => 0];
         $now = now();
+
+        // Paybill payments whose settling failed: Safaricom's confirmation is already the proof.
+        $paybill = BodaCommissionPayment::where('via', BodaCommissionPayment::PAYBILL)->where('status', BodaCommissionPayment::PENDING)
+            ->whereNull('ledger_id')->whereNotNull('mpesa_receipt')->where('created_at', '<', $now->copy()->subMinute())
+            ->orderBy('id')->limit(200)->get();
+        foreach ($paybill as $payment) {
+            try {
+                $out['recovered'] += (int) $this->settle($payment, null, null, 'paybill');
+            } catch (\Throwable $e) {
+                $out['failures']++;
+                Log::error('boda paybill: settling failed again, continuing', ['payment_id' => $payment->id, 'exception' => $e::class, 'error' => $e->getMessage()]);
+            }
+        }
+
         $rows = BodaCommissionPayment::whereNull('ledger_id')->where('via', BodaCommissionPayment::STK)->whereNotNull('rail_reference')
             ->where('created_at', '>=', $now->copy()->subHours(self::lookbackHours()))
             ->where(fn (Builder $q) => $q->whereNull('next_check_at')->orWhere('next_check_at', '<=', $now))

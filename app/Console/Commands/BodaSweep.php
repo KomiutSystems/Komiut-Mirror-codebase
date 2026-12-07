@@ -19,8 +19,8 @@ class BodaSweep extends Command
         $r = $dispatcher->sweep();
 
         $this->info(sprintf(
-            'advanced %d, no_rider %d, offline %d, not_ready %d, withdrawn %d, abandoned %d, stale_trips %d, missed_offers %d',
-            $r['advanced'], $r['no_rider'], $r['offline'], $r['not_ready'], $r['withdrawn'], $r['abandoned'], $r['stale_trips'], $r['missed_offers'],
+            'advanced %d, no_rider %d, offline %d, not_ready %d, withdrawn %d, abandoned %d, stale_trips %d, missed_offers %d, commission_unpaid %d',
+            $r['advanced'], $r['no_rider'], $r['offline'], $r['not_ready'], $r['withdrawn'], $r['abandoned'], $r['stale_trips'], $r['missed_offers'], $r['commission_unpaid'],
         ));
 
         return self::SUCCESS;

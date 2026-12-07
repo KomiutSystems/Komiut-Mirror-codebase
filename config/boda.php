@@ -85,12 +85,20 @@ return [
                 'consumer_key' => env('KOMIUT_BODA_MPESA_CONSUMER_KEY'),
                 'consumer_secret' => env('KOMIUT_BODA_MPESA_CONSUMER_SECRET'),
                 'pass_key' => env('KOMIUT_BODA_MPESA_PASS_KEY'),
+                // Paybill riders pay to by hand (account BR<rider id>); defaults to short_code.
+                'paybill_short_code' => env('KOMIUT_BODA_MPESA_PAYBILL'),
+                // In the C2B confirmation URL registered with Safaricom. Unset: Paybill is off.
+                'c2b_secret' => env('KOMIUT_BODA_C2B_SECRET'),
             ],
             'safiri' => [
                 'short_code' => env('SAFIRI_BODA_MPESA_SHORT_CODE'),
                 'consumer_key' => env('SAFIRI_BODA_MPESA_CONSUMER_KEY'),
                 'consumer_secret' => env('SAFIRI_BODA_MPESA_CONSUMER_SECRET'),
                 'pass_key' => env('SAFIRI_BODA_MPESA_PASS_KEY'),
+                // Paybill riders pay to by hand (account BR<rider id>); defaults to short_code.
+                'paybill_short_code' => env('SAFIRI_BODA_MPESA_PAYBILL'),
+                // In the C2B confirmation URL registered with Safaricom. Unset: Paybill is off.
+                'c2b_secret' => env('SAFIRI_BODA_C2B_SECRET'),
             ],
         ],
     ],

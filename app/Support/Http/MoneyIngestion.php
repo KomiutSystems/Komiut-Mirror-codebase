@@ -10,6 +10,7 @@ use App\Http\Controllers\APIs\CoopRestPaymentsController;
 use App\Http\Controllers\APIs\MpesaPaymentsController;
 use App\Http\Controllers\APIs\NCBARestPaymentsController;
 use App\Http\Controllers\APIs\NCBASoapPaymentsController;
+use App\Http\Controllers\APIs\Payments\BodaCommissionC2bController;
 use App\Http\Controllers\APIs\Payments\BodaCommissionCallbackController;
 use App\Http\Controllers\APIs\Payments\WalletC2bConfirmationController;
 use App\Http\Controllers\APIs\Payments\WalletTopUpCallbackController;
@@ -87,6 +88,8 @@ final class MoneyIngestion
         // Our own STK callbacks: wallet top-ups and boda riders paying the fee.
         WalletTopUpCallbackController::class.'@__invoke',
         BodaCommissionCallbackController::class.'@__invoke',
+        BodaCommissionC2bController::class.'@confirmation',
+        BodaCommissionC2bController::class.'@validation',
     ];
 
     /**

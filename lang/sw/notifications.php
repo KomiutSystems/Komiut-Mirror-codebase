@@ -13,6 +13,7 @@ return [
         'offline' => [
             'title' => 'Tumekuondoa mtandaoni',
             'missed_offers' => 'Umekosa maombi :count ya safari mfululizo. Ingia mtandaoni tena ukiwa tayari.',
+            'commission_unpaid' => 'Lipa ada yako ambayo haijalipwa ya KSh :amount ili uingie mtandaoni tena.',
         ],
         'withdrawn' => [
             'title' => 'Ombi la safari limeondolewa',

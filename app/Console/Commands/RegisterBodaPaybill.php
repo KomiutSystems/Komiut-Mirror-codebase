@@ -1,0 +1,41 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Console\Commands;
+
+use App\Services\Boda\CommissionPayments;
+use Illuminate\Console\Command;
+
+/** Registers a boda brand's C2B confirmation URL with Safaricom, so Paybill payments reach us. */
+class RegisterBodaPaybill extends Command
+{
+    protected $signature = 'boda:register-paybill {brand : komiut or safiri}';
+
+    protected $description = 'Register the boda fee Paybill confirmation URL with Safaricom for a brand';
+
+    public function handle(CommissionPayments $payments): int
+    {
+        $brand = (string) $this->argument('brand');
+        $client = $payments->client($brand);
+        $shortCode = $payments->paybillShortCode($brand);
+        $confirmation = $payments->c2bConfirmationUrl($brand);
+        $validation = $payments->c2bValidationUrl($brand);
+        if ($client === null || $shortCode === null || $confirmation === null || $validation === null) {
+            $this->error("{$brand}: Daraja credentials, the shortcode and the C2B secret must all be set first.");
+
+            return self::FAILURE;
+        }
+
+        $answer = $client->registerC2bUrls($shortCode, $confirmation, $validation);
+        if ($answer === null) {
+            $this->error("{$brand}: no answer from Safaricom; run it again.");
+
+            return self::FAILURE;
+        }
+        // Never print the URL: the secret is in it.
+        $this->line("{$brand} {$shortCode}: ".json_encode(array_intersect_key($answer, array_flip(['ResponseCode', 'ResponseDescription', 'errorCode', 'errorMessage']))));
+
+        return (string) ($answer['ResponseCode'] ?? '') === '0' ? self::SUCCESS : self::FAILURE;
+    }
+}

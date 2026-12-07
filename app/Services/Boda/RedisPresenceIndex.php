@@ -219,7 +219,7 @@ final class RedisPresenceIndex implements PresenceIndex
             ->where('r.brand', $brand)
             ->where('r.class', $class->value)
             ->tap(fn ($q) => BodaRider::whereReadyToRide($q, 'r'))
-            ->tap(fn ($q) => RiderLedger::whereNotOwing($q))
+            ->tap(fn ($q) => RiderLedger::whereNotOwing($q, $brand))
             ->where('u.status', true)
             ->whereNull('u.deleted_at')
             // Postgres holds every online/offline change, so it has the last word.

@@ -31,37 +31,44 @@ class ReconcileBodaRiderDays extends Command
         $riders = BodaRiderLedgerEntry::query()->distinct()->pluck('rider_id');
         foreach ($riders as $riderId) {
             $riderId = (int) $riderId;
-            $undated = BodaRiderLedgerEntry::where('rider_id', $riderId)->where('kind', BodaRiderLedgerEntry::CASH_COMMISSION)->whereNull('day')->count();
-            if ($undated > 0) {
-                $problems[] = "rider {$riderId}: {$undated} charge(s) without a day (run --backfill)";
+            // Under the rider's lock: no payment or charge lands between the reads.
+            $problems = [...$problems, ...DB::transaction(function () use ($ledger, $riderId): array {
+                $ledger->lockRider($riderId);
+                $found = [];
+                $undated = BodaRiderLedgerEntry::where('rider_id', $riderId)->where('kind', BodaRiderLedgerEntry::CASH_COMMISSION)->whereNull('day')->count();
+                if ($undated > 0) {
+                    $found[] = "rider {$riderId}: {$undated} charge(s) without a day (run --backfill)";
 
-                continue;
-            }
-            $byDay = DB::table('boda_rider_ledger')->where('rider_id', $riderId)->where('kind', BodaRiderLedgerEntry::CASH_COMMISSION)
-                ->groupBy('day')->selectRaw('day, count(*) as rides, -sum(amount) as commission')->get()
-                ->keyBy(fn ($r): string => substr((string) $r->day, 0, 10));
-            $days = DB::table('boda_rider_days')->where('rider_id', $riderId)->get()
-                ->keyBy(fn ($r): string => substr((string) $r->day, 0, 10));
-            $alloc = DB::table('boda_rider_allocations')->where('rider_id', $riderId)
-                ->groupBy('day')->selectRaw('day, sum(amount_cents) as cents')->pluck('cents', 'day')
-                ->mapWithKeys(fn ($c, $d): array => [substr((string) $d, 0, 10) => (int) $c]);
-
-            foreach ($byDay->keys()->merge($days->keys())->unique() as $day) {
-                $want = $byDay->get($day);
-                $have = $days->get($day);
-                $wantCents = $want !== null ? CommissionPolicy::cents((float) $want->commission) : 0;
-                if ($have === null || (int) $have->commission_cents !== $wantCents || (int) $have->rides !== (int) ($want->rides ?? 0)) {
-                    $problems[] = "rider {$riderId} {$day}: day account does not match its ledger charges";
+                    return $found;
                 }
-                if ($have !== null && ((int) $have->paid_cents !== ($alloc[$day] ?? 0) || (int) $have->paid_cents < 0 || (int) $have->paid_cents > (int) $have->commission_cents)) {
-                    $problems[] = "rider {$riderId} {$day}: paid does not match allocations";
-                }
-            }
+                $byDay = DB::table('boda_rider_ledger')->where('rider_id', $riderId)->where('kind', BodaRiderLedgerEntry::CASH_COMMISSION)
+                    ->groupBy('day')->selectRaw('day, count(*) as rides, -sum(amount) as commission')->get()
+                    ->keyBy(fn ($r): string => substr((string) $r->day, 0, 10));
+                $days = DB::table('boda_rider_days')->where('rider_id', $riderId)->get()
+                    ->keyBy(fn ($r): string => substr((string) $r->day, 0, 10));
+                $alloc = DB::table('boda_rider_allocations')->where('rider_id', $riderId)
+                    ->groupBy('day')->selectRaw('day, sum(amount_cents) as cents')->pluck('cents', 'day')
+                    ->mapWithKeys(fn ($c, $d): array => [substr((string) $d, 0, 10) => (int) $c]);
 
-            $owedDays = (int) $days->sum(fn ($r): int => (int) $r->commission_cents - (int) $r->paid_cents);
-            if ($owedDays - $ledger->unappliedCents($riderId) !== -CommissionPolicy::cents($ledger->balance($riderId))) {
-                $problems[] = "rider {$riderId}: day balances do not tie to the ledger balance";
-            }
+                foreach ($byDay->keys()->merge($days->keys())->unique() as $day) {
+                    $want = $byDay->get($day);
+                    $have = $days->get($day);
+                    $wantCents = $want !== null ? CommissionPolicy::cents((float) $want->commission) : 0;
+                    if ($have === null || (int) $have->commission_cents !== $wantCents || (int) $have->rides !== (int) ($want->rides ?? 0)) {
+                        $found[] = "rider {$riderId} {$day}: day account does not match its ledger charges";
+                    }
+                    if ($have !== null && ((int) $have->paid_cents !== ($alloc[$day] ?? 0) || (int) $have->paid_cents < 0 || (int) $have->paid_cents > (int) $have->commission_cents)) {
+                        $found[] = "rider {$riderId} {$day}: paid does not match allocations";
+                    }
+                }
+
+                $owedDays = (int) $days->sum(fn ($r): int => (int) $r->commission_cents - (int) $r->paid_cents);
+                if ($owedDays - $ledger->unappliedCents($riderId) !== -CommissionPolicy::cents($ledger->balance($riderId))) {
+                    $found[] = "rider {$riderId}: day balances do not tie to the ledger balance";
+                }
+
+                return $found;
+            })];
         }
 
         foreach ($problems as $problem) {

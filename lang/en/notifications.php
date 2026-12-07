@@ -12,6 +12,7 @@ return [
         'offline' => [
             'title' => 'We took you offline',
             'missed_offers' => "You missed :count trip requests in a row. Go online again when you're ready.",
+            'commission_unpaid' => 'Pay your unpaid fee of KSh :amount to go online again.',
         ],
         'withdrawn' => [
             'title' => 'Ride offer withdrawn',

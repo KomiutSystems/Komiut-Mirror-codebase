@@ -100,12 +100,12 @@ class RiderController extends Controller
             'missing' => $rider->missingForRide(),
             'intro_seen_at' => $rider->intro_seen_at?->copy()->utc()->toIso8601String(),
         ];
-        // The app turns its in-app fee screens on when this key appears, so it waits for the switch.
-        if (config('boda.commission_cap_enabled', false)) {
+        // The app turns its in-app fee screens on when this key appears: only once riders can pay.
+        if (CommissionPayments::gateOn((string) $rider->brand)) {
             $me['commission'] = $this->commissions->terms($rider) + [
                 // Debt not tied to a day is already in owed; credit never goes below zero.
                 'credit' => CommissionPolicy::kes(max(0, $this->ledger->unappliedCents((int) $rider->id))),
-                'paybill' => null,
+                'paybill' => $this->payments->paybill($rider),
             ];
             // Earlier days only; today's running fee is in earnings.today.
             $owed = $this->ledger->owedBefore((int) $rider->id, CommissionPolicy::day(now()));
@@ -161,12 +161,12 @@ class RiderController extends Controller
             ], 403);
         }
         // An earlier day's fee must be paid first; today's own fee never blocks.
-        if (config('boda.commission_cap_enabled', false)) {
+        if (CommissionPayments::gateOn((string) $rider->brand)) {
             $owed = $this->ledger->owedBefore((int) $rider->id, CommissionPolicy::day(now()));
             if ($owed['cents'] > 0) {
                 // Online since before midnight: off now, so the app and the server agree.
                 if (BodaRiderPresence::where('rider_id', $rider->id)->where('online', true)->exists()) {
-                    $this->presence->goOffline($rider);
+                    $this->presence->goOffline($rider, 'commission_unpaid');
                     $this->dispatcher->withdrawForRider($rider, 'rider_offline');
                 }
 

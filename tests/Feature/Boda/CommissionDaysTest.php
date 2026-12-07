@@ -35,7 +35,10 @@ final class CommissionDaysTest extends QueueTestCase
 
     private function capOn(float $percent = 9, float $cap = 150): void
     {
-        config(['boda.commission_cap_enabled' => true]);
+        // Riders can pay (STK), so me shows the fee block.
+        config(['boda.commission_cap_enabled' => true, 'boda.commission_payments.brands.testing' => [
+            'short_code' => '4123456', 'consumer_key' => 'ck', 'consumer_secret' => 'cs', 'pass_key' => 'pk',
+        ]]);
         app(Tariffs::class)->update('testing', RideClass::Boda, ['commission_percent' => $percent, 'commission_daily_cap' => $cap]);
     }
 

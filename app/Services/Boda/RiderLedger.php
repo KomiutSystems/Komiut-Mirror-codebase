@@ -149,6 +149,10 @@ final class RiderLedger
         $rider = BodaRider::findOrFail($riderId);
 
         if ($credit > 0) {
+            // Hours online while blocked for an earlier day are not waiting: once
+            // that debt clears, dispatch order restarts the rider's wait.
+            $watch = CommissionPayments::gateOn((string) $rider->brand);
+            $wasOwing = $watch && $this->owesEarlierDay($riderId);
             $sources = $this->creditSources($riderId);
             $days = DB::table('boda_rider_days')->where('rider_id', $riderId)
                 ->whereColumn('commission_cents', '>', 'paid_cents')
@@ -170,6 +174,11 @@ final class RiderLedger
                 }
             }
 
+            if ($wasOwing && ! $this->owesEarlierDay($riderId)) {
+                DB::table('boda_rider_presence')->where('rider_id', $riderId)->where('online', true)
+                    ->update(['online_since' => now(), 'updated_at' => now()]);
+            }
+
             return;
         }
 
@@ -188,6 +197,12 @@ final class RiderLedger
             $this->allocate($rider, (int) $debit, (string) $day->day, -$take);
             $over -= $take;
         }
+    }
+
+    private function owesEarlierDay(int $riderId): bool
+    {
+        return DB::table('boda_rider_days')->where('rider_id', $riderId)->where('day', '<', CommissionPolicy::day(now()))
+            ->whereColumn('commission_cents', '>', 'paid_cents')->exists();
     }
 
     private function allocate(BodaRider $rider, int $ledgerId, string $day, int $cents): void
@@ -296,12 +311,12 @@ final class RiderLedger
     }
 
     /**
-     * While the fee switch is on, keep riders (aliased r) owing an earlier day out
-     * of every "who is available" query: they get no offers until they pay.
+     * While the brand collects the fee in the app, keep riders (aliased r) owing
+     * an earlier day out of every "who is available" query: no offers until paid.
      */
-    public static function whereNotOwing(Builder $q): void
+    public static function whereNotOwing(Builder $q, string $brand): void
     {
-        if (config('boda.commission_cap_enabled', false)) {
+        if (CommissionPayments::gateOn($brand)) {
             $q->whereRaw('NOT '.self::owingSql(), [CommissionPolicy::day(now())]);
         }
     }

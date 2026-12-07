@@ -2,26 +2,23 @@
 
 use App\Http\Controllers\APIs\Auth\DriverAuthController;
 use App\Http\Controllers\APIs\Auth\MobileAuthController;
-use App\Http\Controllers\APIs\Mobile\StageController as MobileStageController;
 use App\Http\Controllers\APIs\Auth\PasswordResetController;
 use App\Http\Controllers\APIs\Auth\SocialAuthController;
 use App\Http\Controllers\APIs\AuthController;
+use App\Http\Controllers\APIs\Bank\BankSaccosController;
 use App\Http\Controllers\APIs\BillingMpesaController;
 use App\Http\Controllers\APIs\Buses\SavedBusesController;
+use App\Http\Controllers\APIs\C2bConfirmationController;
 use App\Http\Controllers\APIs\CoopRestPaymentsController;
 use App\Http\Controllers\APIs\Dashboard\Billing\BillingAdminController;
 use App\Http\Controllers\APIs\Dashboard\BookARide\BookARideQueuesAPIController;
 use App\Http\Controllers\APIs\Dashboard\BookARide\BookARideRoutesAPIController;
-use App\Http\Controllers\APIs\Dashboard\BookARide\BookARideStopsController;
-use App\Http\Controllers\APIs\Dashboard\Routes\RouteFareMatrixController;
-use App\Http\Controllers\APIs\Dashboard\Routes\SaccoRouteBuilderController;
-use App\Http\Controllers\APIs\Dashboard\Saccos\FarePeriodsController;
-use App\Http\Controllers\APIs\Dashboard\Saccos\SaccoBusFaresController;
 use App\Http\Controllers\APIs\Dashboard\BookARide\BookARideSaccoRoutesAPIController;
-use App\Http\Controllers\APIs\Dashboard\BookARide\PopularRoutesController;
 use App\Http\Controllers\APIs\Dashboard\BookARide\BookARideSeatController;
+use App\Http\Controllers\APIs\Dashboard\BookARide\BookARideStopsController;
 use App\Http\Controllers\APIs\Dashboard\BookARide\BroadcastReservationController;
 use App\Http\Controllers\APIs\Dashboard\BookARide\FareAPIController;
+use App\Http\Controllers\APIs\Dashboard\BookARide\PopularRoutesController;
 use App\Http\Controllers\APIs\Dashboard\BookARide\TripManifestController;
 use App\Http\Controllers\APIs\Dashboard\BookARide\VehicleLocationController;
 use App\Http\Controllers\APIs\Dashboard\BookARide\VehicleLocationsReadController;
@@ -42,11 +39,15 @@ use App\Http\Controllers\APIs\Dashboard\Queues\QueuesAPIController;
 use App\Http\Controllers\APIs\Dashboard\Queues\QueueStatusAPIController;
 use App\Http\Controllers\APIs\Dashboard\Routes\PlaceAPIController;
 use App\Http\Controllers\APIs\Dashboard\Routes\RouteAPIController;
+use App\Http\Controllers\APIs\Dashboard\Routes\RouteFareMatrixController;
+use App\Http\Controllers\APIs\Dashboard\Routes\SaccoRouteBuilderController;
 use App\Http\Controllers\APIs\Dashboard\Routes\TerminusAPIController;
 use App\Http\Controllers\APIs\Dashboard\Saccos\AnnouncementsController;
+use App\Http\Controllers\APIs\Dashboard\Saccos\FarePeriodsController;
 use App\Http\Controllers\APIs\Dashboard\Saccos\ResourceStateController;
 use App\Http\Controllers\APIs\Dashboard\Saccos\SaccoAPIController;
 use App\Http\Controllers\APIs\Dashboard\Saccos\SaccoBillingController;
+use App\Http\Controllers\APIs\Dashboard\Saccos\SaccoBusFaresController;
 use App\Http\Controllers\APIs\Dashboard\Saccos\SaccoFaresAPIController;
 use App\Http\Controllers\APIs\Dashboard\Saccos\SaccoLoyaltyController;
 use App\Http\Controllers\APIs\Dashboard\Saccos\SaccoMembersAPIController;
@@ -68,25 +69,25 @@ use App\Http\Controllers\APIs\Dashboard\Vehicles\SeatsAPIController;
 use App\Http\Controllers\APIs\Dashboard\Vehicles\VehiclesAPIController;
 use App\Http\Controllers\APIs\Dashboard\Vehicles\VehicleUsersAPIController;
 use App\Http\Controllers\APIs\Driver\DriverCashController;
-use App\Http\Controllers\APIs\Driver\DriverOnboardingController;
-use App\Http\Controllers\APIs\Driver\FleetController;
+use App\Http\Controllers\APIs\Driver\DriverFaresController;
 use App\Http\Controllers\APIs\Driver\DriverLeaderboardController;
+use App\Http\Controllers\APIs\Driver\DriverOnboardingController;
 use App\Http\Controllers\APIs\Driver\DriverPortalController;
 use App\Http\Controllers\APIs\Driver\DriverQueueController;
-use App\Http\Controllers\APIs\Driver\DriverFaresController;
 use App\Http\Controllers\APIs\Driver\DriverRoutesController;
 use App\Http\Controllers\APIs\Driver\DriverTripController;
 use App\Http\Controllers\APIs\Driver\DriverTripHistoryController;
+use App\Http\Controllers\APIs\Driver\FleetController;
 use App\Http\Controllers\APIs\IndexApiController;
+use App\Http\Controllers\APIs\LostFound\CrewLostItemsController;
+use App\Http\Controllers\APIs\LostFound\LostItemsController;
+use App\Http\Controllers\APIs\Mobile\StageController as MobileStageController;
 use App\Http\Controllers\APIs\MpesaPaymentsController;
-use App\Http\Controllers\APIs\C2bConfirmationController;
 use App\Http\Controllers\APIs\NCBARestPaymentsController;
 use App\Http\Controllers\APIs\NCBASoapPaymentsController;
-use App\Http\Controllers\APIs\LostFound\CrewLostItemsController;
-use App\Http\Controllers\APIs\Owner\OwnerReportsController;
-use App\Http\Controllers\APIs\LostFound\LostItemsController;
 use App\Http\Controllers\APIs\Notifications\DeviceController;
 use App\Http\Controllers\APIs\Notifications\NotificationsController;
+use App\Http\Controllers\APIs\Owner\OwnerReportsController;
 use App\Http\Controllers\APIs\Partner\BankLeadsController;
 use App\Http\Controllers\APIs\Partner\BankWriteBackController;
 use App\Http\Controllers\APIs\Passenger\AccountDeletionController;
@@ -94,19 +95,24 @@ use App\Http\Controllers\APIs\Passenger\ActivitySeenController;
 use App\Http\Controllers\APIs\Passenger\BookingTrackingController;
 use App\Http\Controllers\APIs\Passenger\CarbonCreditsController;
 use App\Http\Controllers\APIs\Passenger\PassengerActivityController;
+use App\Http\Controllers\APIs\Passenger\PassengerPaymentFeedController;
 use App\Http\Controllers\APIs\Passenger\PassengerPaymentsController;
 use App\Http\Controllers\APIs\Passenger\WalletController;
+use App\Http\Controllers\APIs\Payments\BodaCommissionC2bController;
 use App\Http\Controllers\APIs\Payments\BodaCommissionCallbackController;
+use App\Http\Controllers\APIs\Payments\StkStatusController;
 use App\Http\Controllers\APIs\Payments\WalletC2bConfirmationController;
 use App\Http\Controllers\APIs\Payments\WalletTopUpCallbackController;
-use App\Http\Controllers\APIs\Payments\StkStatusController;
 use App\Http\Controllers\APIs\Profile\ProfileUpdateController;
 use App\Http\Controllers\APIs\Sacco\SaccoDirectoryController;
+use App\Http\Controllers\APIs\School\SchoolBusesController;
 use App\Http\Controllers\APIs\Super\Boda\ApplicationsImageController;
 use App\Http\Controllers\Legal\LegalPagesController;
 use App\Http\Controllers\Services\SendFCMMessageController;
 use App\Http\Middleware\CheckAPIUserStatus;
 use App\Models\Boda\BodaApplication;
+use App\Services\Team\TeamWorkspace;
+use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -153,7 +159,7 @@ Route::middleware('auth:sanctum')->get('/user', function (Request $request) {
  * calls it 4 times a minute per target; there is nothing to rate-limit.
  */
 Route::get('up', fn () => response()->json(['status' => 'ok'], 200))
-    ->withoutMiddleware(\Illuminate\Routing\Middleware\ThrottleRequests::class.':api');
+    ->withoutMiddleware(ThrottleRequests::class.':api');
 
 /*
  * Public legal pages, plain HTML from the API host. Registered beside /up for
@@ -342,39 +348,48 @@ Route::group([/* 'middleware'=>['api'] */], function ($router) {
     */
     Route::any('stk/push/response', [MpesaPaymentsController::class, 'stkResponseLegacy']);
 
-// Safaricom's verdict on a WALLET top-up prompt, and where an STK top-up is
-// credited -- a Lipa-na-M-Pesa-Online payment is delivered here and NOT to the
-// C2B confirmation URL. Unauthenticated because Safaricom presents no
-// credential, so nothing in the body is trusted: the success is re-checked with
-// Daraja's stkQuery and the amount credited is the one we sent at initiation.
-// The path carries a 32-byte nonce rather than the row id, for the same reason
-// `stk/push/response/{nonce}` above does.
-Route::post('wallet/top-ups/{nonce}/callback', WalletTopUpCallbackController::class)
-    ->where('nonce', '[a-f0-9]{64}');
+    // Safaricom's verdict on a WALLET top-up prompt, and where an STK top-up is
+    // credited -- a Lipa-na-M-Pesa-Online payment is delivered here and NOT to the
+    // C2B confirmation URL. Unauthenticated because Safaricom presents no
+    // credential, so nothing in the body is trusted: the success is re-checked with
+    // Daraja's stkQuery and the amount credited is the one we sent at initiation.
+    // The path carries a 32-byte nonce rather than the row id, for the same reason
+    // `stk/push/response/{nonce}` above does.
+    Route::post('wallet/top-ups/{nonce}/callback', WalletTopUpCallbackController::class)
+        ->where('nonce', '[a-f0-9]{64}');
 
-// Safaricom's verdict on a boda rider's fee prompt. Same rules as the wallet's:
-// nonce path, nothing in the body trusted, stkQuery before money moves.
-Route::post('boda/commission/payments/{nonce}/callback', BodaCommissionCallbackController::class)
-    ->where('nonce', '[a-f0-9]{64}');
+    // Safaricom's verdict on a boda rider's fee prompt. Same rules as the wallet's:
+    // nonce path, nothing in the body trusted, stkQuery before money moves.
+    Route::post('boda/commission/payments/{nonce}/callback', BodaCommissionCallbackController::class)
+        ->where('nonce', '[a-f0-9]{64}');
 
-// The FLOAT shortcode's own C2B confirmation, and the ONLY path on which a
-// confirmation may credit a wallet. The generic receiver above is
-// unauthenticated -- it has to be, Safaricom presents no credential -- and
-// `BusinessShortCode` arrives in the request BODY, so reading that to decide
-// whose money this is let a forged POST mint withdrawable balance out of
-// nothing. The proof is the SECRET IN THIS URL, which is what we register with
-// Safaricom for the float shortcode. An unset secret credits nothing.
-Route::post('wallet/c2b/{secret}/confirmation', WalletC2bConfirmationController::class)
-    ->where('secret', '[A-Za-z0-9_-]{32,128}')
-    ->middleware('callback.source:safaricom');
+    // Safaricom's C2B confirmation for a boda brand's own shortcode (riders paying
+    // the fee by Paybill). The secret in the path is the proof, as for the float.
+    Route::post('boda/commission/c2b/{secret}/confirmation', [BodaCommissionC2bController::class, 'confirmation'])
+        ->where('secret', '[A-Za-z0-9_-]{32,128}')
+        ->middleware('callback.source:safaricom');
+    Route::post('boda/commission/c2b/{secret}/validation', [BodaCommissionC2bController::class, 'validation'])
+        ->where('secret', '[A-Za-z0-9_-]{32,128}')
+        ->middleware('callback.source:safaricom');
 
-// Safaricom's verdict on a WALLET top-up prompt. Unauthenticated because
-// Safaricom presents no credential, and safe to be: it cannot move money --
-// only a C2B confirmation on the Komiut float shortcode credits a wallet. The
-// path carries a 32-byte nonce rather than the row id, for the same reason
-// `stk/push/response/{nonce}` above does.
-Route::post('wallet/top-ups/{nonce}/callback', WalletTopUpCallbackController::class)
-    ->where('nonce', '[a-f0-9]{64}');
+    // The FLOAT shortcode's own C2B confirmation, and the ONLY path on which a
+    // confirmation may credit a wallet. The generic receiver above is
+    // unauthenticated -- it has to be, Safaricom presents no credential -- and
+    // `BusinessShortCode` arrives in the request BODY, so reading that to decide
+    // whose money this is let a forged POST mint withdrawable balance out of
+    // nothing. The proof is the SECRET IN THIS URL, which is what we register with
+    // Safaricom for the float shortcode. An unset secret credits nothing.
+    Route::post('wallet/c2b/{secret}/confirmation', WalletC2bConfirmationController::class)
+        ->where('secret', '[A-Za-z0-9_-]{32,128}')
+        ->middleware('callback.source:safaricom');
+
+    // Safaricom's verdict on a WALLET top-up prompt. Unauthenticated because
+    // Safaricom presents no credential, and safe to be: it cannot move money --
+    // only a C2B confirmation on the Komiut float shortcode credits a wallet. The
+    // path carries a 32-byte nonce rather than the row id, for the same reason
+    // `stk/push/response/{nonce}` above does.
+    Route::post('wallet/top-ups/{nonce}/callback', WalletTopUpCallbackController::class)
+        ->where('nonce', '[a-f0-9]{64}');
     Route::any('fcm/notification/test', [SendFCMMessageController::class, 'sendTestNotification']);
     Route::any('payments/notifications/test', [MpesaPaymentsController::class, 'paymentsNotification']);
 });
@@ -831,7 +846,7 @@ $mobileApi = function ($router) {
         // live. Confined to the caller's own school. See
         // docs/school-bus-tracking.md.
         Route::middleware(['auth:sanctum'])->prefix('school')->group(function () {
-            Route::get('buses', [\App\Http\Controllers\APIs\School\SchoolBusesController::class, 'index'])->middleware('permission:View Vehicles');
+            Route::get('buses', [SchoolBusesController::class, 'index'])->middleware('permission:View Vehicles');
         });
         Route::post('vehicles/add', [VehiclesAPIController::class, 'addVehicle']);
         /*
@@ -937,7 +952,7 @@ $mobileApi = function ($router) {
         Route::post('bank/till-requests/{id}/apply', [TillRequestsController::class, 'apply'])->whereNumber('id');
         // The SACCOs a bank's financed buses belong to: a bank's SACCO filter,
         // derived from its own vehicles. Bank users only.
-        Route::get('bank/saccos', [\App\Http\Controllers\APIs\Bank\BankSaccosController::class, 'index'])->middleware('permission:View Vehicles');
+        Route::get('bank/saccos', [BankSaccosController::class, 'index'])->middleware('permission:View Vehicles');
         Route::get('vehicles/seat_settings', [SeatsAPIController::class, 'getSeats'])->middleware('permission:View Seat Settings');
 
         // Bookings
@@ -968,9 +983,9 @@ $mobileApi = function ($router) {
         // (the third argument): the app re-reads one payment per
         // payment.updated and polls a pending one, and that must not eat into
         // the wallet's or the bus search's allowance.
-        Route::get('passenger/payments', [\App\Http\Controllers\APIs\Passenger\PassengerPaymentFeedController::class, 'index'])
+        Route::get('passenger/payments', [PassengerPaymentFeedController::class, 'index'])
             ->middleware('throttle:60,1,passenger-payments');
-        Route::get('passenger/payments/{id}', [\App\Http\Controllers\APIs\Passenger\PassengerPaymentFeedController::class, 'show'])
+        Route::get('passenger/payments/{id}', [PassengerPaymentFeedController::class, 'show'])
             ->where('id', '(booking|qr_fare):[0-9]+')
             ->middleware('throttle:60,1,passenger-payments');
 
@@ -1173,7 +1188,7 @@ Route::prefix('v1/partner/bank')
 | routes/team/*.php file.
 */
 foreach (['v1/super/team', 'super/team'] as $teamPrefix) {
-    Route::middleware(['brand', 'auth:sanctum', 'can:'.App\Services\Team\TeamWorkspace::GATE])
+    Route::middleware(['brand', 'auth:sanctum', 'can:'.TeamWorkspace::GATE])
         ->prefix($teamPrefix)
         ->group(function (): void {
             foreach (glob(base_path('routes/team/*.php')) as $teamRoutes) {

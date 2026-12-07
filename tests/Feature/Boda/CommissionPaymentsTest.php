@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace Tests\Feature\Boda;
 
+use App\Enums\Boda\OfferStatus;
 use App\Events\Boda\BodaCommissionPaymentChanged;
 use App\Models\Boda\BodaCommissionPayment;
 use App\Models\Boda\BodaRide;
 use App\Models\Boda\BodaRider;
 use App\Models\Boda\BodaRiderLedgerEntry;
+use App\Models\Boda\BodaRiderPresence;
+use App\Notifications\PlatformNotification;
 use App\Services\Boda\CommissionPayments;
 use App\Services\Boda\CommissionPolicy;
 use App\Services\Boda\RiderLedger;
@@ -19,6 +22,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Testing\TestResponse;
 use Laravel\Sanctum\Sanctum;
 use PHPUnit\Framework\Attributes\Test;
@@ -605,5 +609,188 @@ final class CommissionPaymentsTest extends QueueTestCase
 
         config(['boda.commission_cap_enabled' => false]);
         $this->assertSame($owing->id, (int) $this->pendingOffer($this->requestRide($this->makePassenger()))->rider_id);
+    }
+
+    #[Test]
+    public function the_sweep_takes_an_owing_rider_offline_at_midnight_and_tells_them_once(): void
+    {
+        Notification::fake();
+        $this->at('2026-12-05 21:00');
+        $rider = $this->makeRider();
+        $onTrip = $this->makeRider();
+        $this->owe($rider, 100);
+        $this->owe($onTrip, 40);
+        $this->onlineNearPickup($rider, 0.3);
+        $this->onlineNearPickup($onTrip, 0.5);
+        $this->assertSame(0, $this->boda()->sweep()['commission_unpaid']); // today's fee never blocks
+
+        // Past midnight on a ride: the ride finishes first.
+        $this->rideAcceptedBy($onTrip, status: 'in_progress');
+        $this->at('2026-12-06 00:01');
+        $this->onlineNearPickup($rider, 0.3); // still pinging
+        $this->onlineNearPickup($onTrip, 0.5);
+        $this->assertSame(1, $this->boda()->sweep()['commission_unpaid']);
+        $this->assertSame(0, $this->boda()->sweep()['commission_unpaid']);
+        $this->assertFalse(BodaRiderPresence::findOrFail($rider->id)->online);
+        $this->assertTrue(BodaRiderPresence::findOrFail($onTrip->id)->online);
+
+        Notification::assertSentToTimes($rider->user, PlatformNotification::class, 1);
+        Notification::assertSentTo($rider->user, PlatformNotification::class, fn (PlatformNotification $n): bool => $n->push?->type === 'rider_offline'
+            && $n->push->data === ['reason' => 'commission_unpaid'] && $n->messageKey === 'notifications.boda.offline.commission_unpaid'
+            && $n->message === 'Pay your unpaid fee of KSh 100 to go online again.');
+        Sanctum::actingAs($rider->user);
+        $this->getJson(self::API.'/me')->assertOk()->assertJsonPath('rider.offline_reason', 'commission_unpaid')
+            ->assertJsonPath('owed.amount', fn ($v): bool => (float) $v === 100.0);
+        $this->assertStringContainsString('KSh 5', __('notifications.boda.offline.commission_unpaid', ['amount' => '5'], 'sw'));
+    }
+
+    #[Test]
+    public function an_offer_made_before_midnight_cannot_be_accepted_while_that_day_is_owed(): void
+    {
+        $this->at('2026-12-05 23:59:30');
+        $rider = $this->makeRider();
+        $this->owe($rider, 60);
+        $this->onlineNearPickup($rider, 0.3);
+        $offer = $this->pendingOffer($this->requestRide($this->makePassenger()));
+
+        $this->at('2026-12-06 00:00:05');
+        $r = $this->boda()->accept($rider, $offer);
+        $this->assertFalse($r->ok);
+        $this->assertSame(403, $r->status);
+        $this->assertSame('commission_unpaid', $r->reason());
+        $this->assertSame('2026-12-05', $r->body['date']);
+        $this->assertSame(OfferStatus::Pending, $offer->refresh()->status);
+    }
+
+    #[Test]
+    public function any_credit_that_clears_the_earlier_days_restarts_the_wait(): void
+    {
+        $this->at('2026-12-05 21:00');
+        $rider = $this->makeRider();
+        $this->owe($rider, 100);
+        $this->goOnline($rider)->assertOk();
+        $before = BodaRiderPresence::findOrFail($rider->id)->online_since;
+
+        // A part payment leaves a day owed: the wait stands.
+        $this->at('2026-12-06 00:00:30');
+        app(RiderLedger::class)->recordAdjustment($rider->id, 40.0, 'cash to the office');
+        app(RiderLedger::class)->settle($rider->id);
+        $this->assertTrue(BodaRiderPresence::findOrFail($rider->id)->online_since->equalTo($before));
+
+        $this->at('2026-12-06 00:00:45');
+        app(RiderLedger::class)->recordAdjustment($rider->id, 60.0, 'the rest');
+        app(RiderLedger::class)->settle($rider->id);
+        $this->assertTrue(BodaRiderPresence::findOrFail($rider->id)->online_since->equalTo(now()));
+    }
+
+    #[Test]
+    public function a_brand_that_cannot_collect_never_blocks(): void
+    {
+        config(['boda.commission_payments.brands.testing' => ['short_code' => '4123456']]);
+        $this->assertFalse(CommissionPayments::gateOn('testing'));
+        $this->at('2026-12-05 10:00');
+        $rider = $this->makeRider();
+        $this->owe($rider, 100);
+
+        $this->at('2026-12-06 09:00');
+        $this->goOnline($rider)->assertOk();
+        Sanctum::actingAs($rider->user);
+        $this->getJson(self::API.'/me')->assertOk()->assertJsonMissingPath('commission');
+        $this->assertSame(0, $this->boda()->sweep()['commission_unpaid']);
+
+        // A short Paybill secret is not enough either; a full one is.
+        config(['boda.commission_payments.brands.testing' => ['paybill_short_code' => '600000', 'c2b_secret' => 'short']]);
+        $this->assertFalse(CommissionPayments::gateOn('testing'));
+        $this->paybillOn();
+        $this->assertTrue(CommissionPayments::gateOn('testing'));
+    }
+
+    private const C2B_SECRET = 'c2bSecretForTestsOnly_0123456789abcdefXYZ';
+
+    private function paybillOn(): void
+    {
+        config(['boda.commission_payments.brands.testing.paybill_short_code' => '600000', 'boda.commission_payments.brands.testing.c2b_secret' => self::C2B_SECRET]);
+    }
+
+    /** @param  array<string, mixed>  $over */
+    private function c2b(array $over = [], string $secret = self::C2B_SECRET): TestResponse
+    {
+        return $this->postJson('/api/boda/commission/c2b/'.$secret.'/confirmation', $over + [
+            'TransactionType' => 'Pay Bill', 'TransID' => 'TL7PAYBILL1', 'TransTime' => '20261206101500', 'TransAmount' => '150.00',
+            'BusinessShortCode' => '600000', 'BillRefNumber' => 'BR1', 'MSISDN' => '254712345678', 'FirstName' => 'Jane',
+        ])->assertOk()->assertJsonPath('ResultCode', 0);
+    }
+
+    #[Test]
+    public function paybill_settles_by_account_once_and_me_shows_the_details(): void
+    {
+        Event::fake([BodaCommissionPaymentChanged::class]);
+        $this->at('2026-12-05 10:00');
+        $rider = $this->makeRider();
+        $this->owe($rider, 120);
+        $this->at('2026-12-06 10:20');
+
+        Sanctum::actingAs($rider->user);
+        $this->getJson(self::API.'/me')->assertJsonPath('commission.paybill', null);
+        $this->paybillOn();
+        $this->getJson(self::API.'/me')->assertJsonPath('commission.paybill.business_number', '600000')
+            ->assertJsonPath('commission.paybill.account', 'BR'.$rider->id);
+
+        $this->c2b(['BillRefNumber' => ' br-'.$rider->id]);
+        $p = BodaCommissionPayment::where('mpesa_receipt', 'TL7PAYBILL1')->firstOrFail();
+        $this->assertSame(['paybill', 'completed', 15000, $rider->id], [$p->via, $p->status, $p->amount_cents, $p->rider_id]);
+        $this->assertSame('2026-12-06T07:15:00+00:00', $p->paid_at->utc()->toIso8601String());
+        $this->getJson(self::API.'/me')->assertJsonPath('owed', null)->assertJsonPath('commission.credit', fn ($v): bool => (float) $v === 30.0);
+        $this->getJson(self::API.'/days?from=2026-12-05&to=2026-12-05')->assertJsonPath('days.0.payments.0.mpesa_receipt', 'TL7PAYBILL1');
+        Event::assertDispatched(BodaCommissionPaymentChanged::class, fn ($e): bool => $e->payment['via'] === 'paybill' && $e->payment['status'] === 'completed');
+
+        // Safaricom repeats itself: still one payment.
+        $this->c2b(['BillRefNumber' => 'BR'.$rider->id]);
+        $this->assertSame(1, BodaRiderLedgerEntry::where('kind', 'commission_payment')->count());
+    }
+
+    #[Test]
+    public function paybill_refuses_a_wrong_secret_or_shortcode_and_keeps_an_unknown_account_for_support(): void
+    {
+        $this->paybillOn();
+        $rider = $this->makeRider();
+        $this->owe($rider, 50);
+
+        $this->c2b(['BillRefNumber' => 'BR'.$rider->id], secret: str_repeat('x', 40));
+        $this->c2b(['BillRefNumber' => 'BR'.$rider->id, 'BusinessShortCode' => '174379', 'TransID' => 'TL7OTHER']);
+        $this->assertSame(0, BodaCommissionPayment::count());
+
+        $this->c2b(['BillRefNumber' => 'KDA 123X', 'TransID' => 'tl7typo', 'TransAmount' => '50']);
+        $this->c2b(['BillRefNumber' => 'BR999999', 'TransID' => 'TL7NOBODY']);
+        $this->assertSame(0, BodaCommissionPayment::count());
+        $this->assertSame(['TL7NOBODY', 'TL7TYPO'], DB::table('boda_paybill_unmatched')->orderBy('trans_id')->pluck('trans_id')->all());
+
+        $this->artisan('boda:match-paybill', ['trans_id' => 'tl7typo', 'rider' => $rider->id])->assertSuccessful();
+        $this->assertSame(['completed', 5000], [($p = BodaCommissionPayment::firstOrFail())->status, $p->amount_cents]);
+        $this->assertSame(['total' => 0.0, 'oldest_date' => null], app(RiderLedger::class)->owed($rider->id));
+        $this->artisan('boda:match-paybill', ['trans_id' => 'TL7TYPO', 'rider' => $rider->id])->assertFailed();
+    }
+
+    #[Test]
+    public function a_paybill_payment_whose_settling_failed_is_settled_by_the_sweep_and_never_expired(): void
+    {
+        $this->paybillOn();
+        $rider = $this->makeRider();
+        $this->owe($rider, 50);
+        $p = BodaCommissionPayment::create(['brand' => 'testing', 'rider_id' => $rider->id, 'amount_cents' => 5000, 'via' => 'paybill',
+            'status' => 'pending', 'mpesa_receipt' => 'TL7STUCK', 'paid_at' => now()]);
+
+        $this->travel(20)->minutes();
+        $this->artisan('boda:settle-commission-payments')->assertSuccessful();
+        $this->assertSame(['completed', 'TL7STUCK'], [$p->refresh()->status, $p->mpesa_receipt]);
+        $this->assertSame(0, $this->queries, 'no Daraja query for Paybill');
+    }
+
+    #[Test]
+    public function account_parsing(): void
+    {
+        foreach (['BR12' => 12, 'br 12' => 12, 'BR-012' => 12, ' Br12 ' => 12, 'BR0' => null, 'B12' => null, 'BR12X' => null, '' => null, 'KDA123' => null] as $typed => $id) {
+            $this->assertSame($id, CommissionPayments::riderIdFromAccount((string) $typed), (string) $typed);
+        }
     }
 }

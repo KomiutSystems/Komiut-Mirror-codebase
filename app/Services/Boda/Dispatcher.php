@@ -320,6 +320,15 @@ final class Dispatcher
                 if (BodaRide::where('rider_id', $current->id)->whereIn('status', RideStatus::RIDER_OPEN)->exists()) {
                     return DispatchResult::refused(409, 'Finish your current ride before taking another.', 'already_on_a_ride');
                 }
+                // An offer made just before midnight: the day it was made for is now owed.
+                if (CommissionPayments::gateOn((string) $current->brand)) {
+                    $owed = $this->ledger->owedBefore((int) $current->id, CommissionPolicy::day(now()));
+                    if ($owed['cents'] > 0) {
+                        return DispatchResult::refused(403, 'Pay the fee for earlier days to take rides.', 'commission_unpaid', [
+                            'amount' => CommissionPolicy::kes($owed['cents']), 'currency' => config('boda.currency', 'KES'), 'date' => $owed['date'],
+                        ]);
+                    }
+                }
                 if ($presence === null || ! $presence->online || $presence->brand !== $requested->brand
                     || ! User::whereKey($current->user_id)->where('status', true)->exists()
                     || ! User::whereKey($requested->passenger_id)->where('status', true)->exists()) {
@@ -630,7 +639,7 @@ final class Dispatcher
     {
         BodaRideOffer::expireOverdue();
         $now = now();
-        $out = ['advanced' => 0, 'no_rider' => 0, 'offline' => 0, 'not_ready' => 0, 'withdrawn' => 0, 'abandoned' => 0, 'stale_trips' => 0, 'missed_offers' => 0];
+        $out = ['advanced' => 0, 'no_rider' => 0, 'offline' => 0, 'not_ready' => 0, 'withdrawn' => 0, 'abandoned' => 0, 'stale_trips' => 0, 'missed_offers' => 0, 'commission_unpaid' => 0];
 
         // Repair deactivation crash gaps before choosing replacement riders.
         $out = array_merge($out, $this->presence->sweep($now));
@@ -639,6 +648,14 @@ final class Dispatcher
         foreach ($this->order->streakedOnline() as $riderId) {
             try {
                 $out['missed_offers'] += (int) $this->offlineForMissedOffers($riderId);
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
+        // Online past midnight with that day unpaid: off the map, and told why. A ride under way finishes first.
+        foreach ($this->owingOnline() as $riderId) {
+            try {
+                $out['commission_unpaid'] += (int) $this->offlineForOwing($riderId);
             } catch (\Throwable $e) {
                 report($e);
             }
@@ -751,10 +768,67 @@ final class Dispatcher
         return true;
     }
 
-    /** rider_offline: the rider was taken offline, and why. No ride to point at. */
-    private function notifyOffline(BodaRider $rider, string $reason): void
+    /**
+     * Online riders owing an earlier day, on brands that collect the fee in the app.
+     *
+     * @return list<int>
+     */
+    private function owingOnline(): array
     {
-        $missed = (int) config('boda.dispatch.missed_offers', 3);
+        $brands = array_values(array_filter(array_map('strval', array_keys((array) config('boda.commission_payments.brands', []))),
+            fn (string $b): bool => CommissionPayments::gateOn($b)));
+        if ($brands === []) {
+            return [];
+        }
+
+        return array_map('intval', DB::table('boda_rider_presence as p')
+            ->join('boda_riders as r', 'r.id', '=', 'p.rider_id')
+            ->where('p.online', true)
+            ->whereIn('r.brand', $brands)
+            ->whereRaw(RiderLedger::owingSql(), [CommissionPolicy::day(now())])
+            ->orderBy('p.rider_id')
+            ->limit(500)
+            ->pluck('p.rider_id')
+            ->all());
+    }
+
+    private function offlineForOwing(int $riderId): bool
+    {
+        $result = DB::transaction(function () use ($riderId): ?array {
+            $rider = BodaRider::whereKey($riderId)->lockForUpdate()->first();
+            if ($rider === null || ! CommissionPayments::gateOn((string) $rider->brand)
+                || ! BodaRiderPresence::where('rider_id', $riderId)->where('online', true)->exists()
+                || BodaRide::where('rider_id', $riderId)->whereIn('status', RideStatus::RIDER_OPEN)->exists()) {
+                return null;
+            }
+            $owed = $this->ledger->owedBefore($riderId, CommissionPolicy::day(now()));
+            if ($owed['cents'] <= 0) {
+                return null;
+            }
+            $this->presence->goOffline($rider, 'commission_unpaid');
+
+            return [$rider, $owed['cents']];
+        });
+        if ($result === null) {
+            return false;
+        }
+
+        [$rider, $cents] = $result;
+        $this->withdrawForRider($rider, 'rider_offline');
+        $kes = CommissionPolicy::kes($cents);
+        $this->notifyOffline($rider, 'commission_unpaid', ['amount' => number_format($kes, fmod($kes, 1.0) === 0.0 ? 0 : 2)]);
+
+        return true;
+    }
+
+    /**
+     * rider_offline: the rider was taken offline, and why. No ride to point at.
+     *
+     * @param  array<string, string|int>  $params
+     */
+    private function notifyOffline(BodaRider $rider, string $reason, array $params = []): void
+    {
+        $params = $reason === 'missed_offers' ? ['count' => (int) config('boda.dispatch.missed_offers', 3)] : $params;
         try {
             $user = User::find($rider->user_id);
             if ($user === null) {
@@ -763,11 +837,11 @@ final class Dispatcher
             // The stored copy is the push's English, so the two never drift.
             $this->notifications->dispatch(
                 $user, NotificationType::Ride, __('notifications.boda.offline.title', [], 'en'),
-                __('notifications.boda.offline.'.$reason, ['count' => $missed], 'en'),
+                __('notifications.boda.offline.'.$reason, $params, 'en'),
                 null, null, ['database', 'fcm'],
                 titleKey: 'notifications.boda.offline.title',
                 messageKey: 'notifications.boda.offline.'.$reason,
-                params: ['count' => $missed],
+                params: $params,
                 push: new PushPayload(
                     type: 'rider_offline',
                     data: ['reason' => $reason],
