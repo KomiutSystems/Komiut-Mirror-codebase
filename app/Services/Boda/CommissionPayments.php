@@ -240,8 +240,14 @@ final class CommissionPayments
      */
     public static function recordPullRegistration(string $brand, string $shortCode): void
     {
+        // One commit: a registration stored without its gap would read as covered, and the gap be lost.
+        DB::transaction(fn () => self::registerPull($brand, $shortCode));
+    }
+
+    private static function registerPull(string $brand, string $shortCode): void
+    {
         $code = ltrim(trim($shortCode), '0');
-        $before = DB::table('boda_pull_shortcodes')->where('brand', $brand)->get()->first(fn (object $r): bool => ltrim(trim((string) $r->short_code), '0') === $code);
+        $before = DB::table('boda_pull_shortcodes')->where('brand', $brand)->lockForUpdate()->get()->first(fn (object $r): bool => ltrim(trim((string) $r->short_code), '0') === $code);
         $lost = $before?->registered_at !== null && ($before->blind_at !== null || ! self::pullCovered($before, $brand));
         DB::table('boda_pull_shortcodes')->upsert([[
             'brand' => $brand, 'short_code' => $before->short_code ?? trim($shortCode), 'registered_at' => $lost ? now() : ($before?->registered_at ?? now()),
@@ -466,17 +472,23 @@ final class CommissionPayments
         return array_values($codes);
     }
 
-    /** Whether any brand credits confirmations for this shortcode (an unknown URL's body is kept only then). */
+    /**
+     * Whether any brand credits confirmations for this shortcode, or had it (Pull
+     * still knows it): an unknown URL's body is kept only then.
+     */
     public function anyBrandShortCode(mixed $code): bool
     {
         $code = is_scalar($code) ? ltrim(trim((string) $code), '0') : '';
+        if ($code === '') {
+            return false;
+        }
         foreach (array_keys((array) config('boda.commission_payments.brands', [])) as $brand) {
-            if ($code !== '' && in_array($code, $this->paybillShortCodes((string) $brand), true)) {
+            if (in_array($code, $this->paybillShortCodes((string) $brand), true)) {
                 return true;
             }
         }
 
-        return false;
+        return DB::table('boda_pull_shortcodes')->whereRaw("ltrim(short_code, '0') = ?", [$code])->exists();
     }
 
     private function c2bSecret(string $brand): ?string
@@ -591,9 +603,10 @@ final class CommissionPayments
             'created_at' => now(), 'updated_at' => now(),
         ]);
         if ($paidAt !== null) {
-            // A copy kept without a time (Pull's clock unknown): Safaricom's later copy supplies it.
-            DB::table('boda_paybill_confirmations')->where('trans_id', $transId)->where('brand', $brand)->whereNull('paid_at')->whereNull('payment_id')
+            // A copy kept without a time (Pull's clock unknown): Safaricom's later copy supplies it, and to its payment.
+            DB::table('boda_paybill_confirmations')->where('trans_id', $transId)->where('brand', $brand)->whereNull('paid_at')
                 ->update(['paid_at' => $paidAt, 'updated_at' => now()]);
+            DB::table('boda_commission_payments')->where('mpesa_receipt', $transId)->where('brand', $brand)->whereNull('paid_at')->update(['paid_at' => $paidAt]);
         }
         if ($reason !== null && $reason !== self::UNROUTED) {
             // The account is often a phone number or ID: support reads it from the table.
@@ -610,19 +623,28 @@ final class CommissionPayments
      * it is never booked apart while the prompt's own transaction is unknown.
      * $asNew books it as the rider's own Paybill payment (a second payment: the
      * prompt is settled on another receipt); $anyShortCode takes a payment to an
-     * unlisted shortcode that came on this brand's own secret URL.
+     * unlisted shortcode that came on this brand's own secret URL. A row that came
+     * on no brand's URL, and $anyShortCode, need $statementChecked: neither the URL
+     * nor its shortcode proves the money reached us.
      */
-    public function matchPaybill(string $transId, BodaRider $rider, bool $asNew = false, bool $anyShortCode = false): BodaCommissionPayment|string
+    public function matchPaybill(string $transId, BodaRider $rider, bool $asNew = false, bool $anyShortCode = false, bool $statementChecked = false): BodaCommissionPayment|string
     {
         $row = DB::table('boda_paybill_confirmations')->where('trans_id', strtoupper(trim($transId)))->first();
         if ($row === null) {
             return 'not_found';
         }
+        if (! $statementChecked && ((string) $row->brand === '' || $anyShortCode) && $row->payment_id === null) {
+            return 'statement_unchecked';
+        }
         $brand = (string) $rider->brand;
-        $listed = in_array(ltrim(trim((string) $row->short_code), '0'), $this->paybillShortCodes($brand), true);
-        $codeOk = $listed || ($anyShortCode && (string) $row->brand === $brand);
-        // Kept unlinked under another brand on a code this brand lists too (shared shortcode): support's say-so re-brands it.
-        $rebrand = (string) $row->brand !== $brand && $listed && $row->payment_id === null;
+        $code = ltrim(trim((string) $row->short_code), '0');
+        $listed = in_array($code, $this->paybillShortCodes($brand), true);
+        // A code dropped from config that Pull still knows for this brand was its own too (a stale registration's posts).
+        $known = $listed || ($code !== '' && DB::table('boda_pull_shortcodes')->where('brand', $brand)->whereRaw("ltrim(short_code, '0') = ?", [$code])->exists());
+        $codeOk = $known || ($anyShortCode && (string) $row->brand === $brand);
+        // Kept unlinked under another brand on a code this brand lists too (shared shortcode), or on no brand's
+        // URL for a code this brand had: support's say-so re-brands it.
+        $rebrand = (string) $row->brand !== $brand && $row->payment_id === null && ($listed || ((string) $row->brand === '' && $known));
         if (((string) $row->brand !== '' && (string) $row->brand !== $brand && ! $rebrand) || ! $codeOk || (int) $row->amount_cents <= 0) {
             return 'other_brand';
         }
@@ -720,7 +742,7 @@ final class CommissionPayments
             return 'invalid';
         }
 
-        return $this->matchPaybill($transId, $rider, $asNew, ! $listed);
+        return $this->matchPaybill($transId, $rider, $asNew, ! $listed, statementChecked: true);
     }
 
     /**
@@ -1094,7 +1116,7 @@ final class CommissionPayments
         if ($code === '0') {
             $items = $this->items((array) ($callback['CallbackMetadata']['Item'] ?? []));
             $receipt = trim((string) ($items['MpesaReceiptNumber'] ?? ''));
-            $paidAt = $this->time($items['TransactionDate'] ?? null);
+            $paidAt = $this->timeOrNull($items['TransactionDate'] ?? null);
             if ($receipt !== '') {
                 // Kept before verifying: if stkQuery is down, recovery still has it.
                 try {
@@ -1162,7 +1184,7 @@ final class CommissionPayments
         }
         $updated = $payment->mpesa_receipt !== null ? 0 : BodaCommissionPayment::whereKey($payment->id)->whereNull('mpesa_receipt')
             ->whereNotExists(fn ($q) => $q->from('boda_commission_payments as o')->where('o.mpesa_receipt', $receipt))
-            ->update(['mpesa_receipt' => $receipt, 'paid_at' => $this->time($items['TransactionDate'] ?? null)]);
+            ->update(['mpesa_receipt' => $receipt, 'paid_at' => $this->timeOrNull($items['TransactionDate'] ?? null)]);
         if ($updated > 0) {
             $this->announce($payment->refresh());
         }
@@ -1328,7 +1350,8 @@ final class CommissionPayments
                 'failure' => null,
                 'mpesa_receipt' => $receipt,
                 'ledger_id' => $ledgerId,
-                'paid_at' => $fresh->paid_at ?? $paidAt ?? now(),
+                // Safaricom's time only (Pull's backstop reads it); completed_at says when it settled.
+                'paid_at' => $fresh->paid_at ?? $paidAt,
                 'completed_at' => now(),
             ])->save();
             $this->ledger->settle((int) $fresh->rider_id);
@@ -1805,6 +1828,7 @@ final class CommissionPayments
         return $out;
     }
 
+    /** Daraja's Nairobi wall-clock YmdHis, or null: never a made-up time (Pull judges its clock on these). */
     private function timeOrNull(mixed $raw): ?Carbon
     {
         $raw = trim((string) $raw);
@@ -1815,16 +1839,6 @@ final class CommissionPayments
             return Carbon::createFromFormat('YmdHis', $raw, 'Africa/Nairobi')?->utc() ?: null;
         } catch (\Throwable) {
             return null;
-        }
-    }
-
-    private function time(mixed $raw): Carbon
-    {
-        try {
-            // Daraja sends Nairobi wall-clock YmdHis.
-            return Carbon::createFromFormat('YmdHis', trim((string) $raw), 'Africa/Nairobi')?->utc() ?: now();
-        } catch (\Throwable) {
-            return now();
         }
     }
 }

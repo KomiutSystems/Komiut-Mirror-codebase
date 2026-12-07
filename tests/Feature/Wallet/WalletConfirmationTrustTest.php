@@ -254,4 +254,16 @@ final class WalletConfirmationTrustTest extends QueueTestCase
         $this->assertNotNull(Mpesa::withoutGlobalScopes()->where('TransID', $fields['TransID'])->first());
         $this->assertSame(0, Wallet::count(), 'and no wallet was involved');
     }
+
+    #[Test]
+    public function c2b_fields_in_a_query_string_never_credit(): void
+    {
+        // Safaricom relays any Daraja tenant's callback to the URL it chose, query string kept: only the JSON body counts.
+        $this->provisionFloat();
+        [$user, $accountNo] = $this->passengerWithAccount();
+        $url = '/api/wallet/c2b/'.self::SECRET.'/confirmation';
+        $this->postJson($url.'?'.http_build_query($this->confirmation($accountNo)), ['Result' => ['ResultType' => 0, 'ResultCode' => 0]])->assertOk();
+        $this->postJson($url.'?x=1', $this->confirmation($accountNo))->assertOk();
+        $this->assertSame(0, $this->balance($user));
+    }
 }

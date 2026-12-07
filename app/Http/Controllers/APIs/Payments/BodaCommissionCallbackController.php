@@ -25,11 +25,12 @@ class BodaCommissionCallbackController extends Controller
 
     public function __invoke(Request $request, #[\SensitiveParameter] string $nonce): JsonResponse
     {
-        $callback = (array) $request->input('Body.stkCallback', []);
+        // The JSON body only, never a query string merged into it.
+        $callback = (array) $request->json('Body.stkCallback', []);
         $paymentId = rescue(fn () => BodaCommissionPayment::where('callback_nonce', $nonce)->value('id'), null, false);
         $checkout = is_scalar($callback['CheckoutRequestID'] ?? null) ? mb_substr(trim((string) $callback['CheckoutRequestID']), 0, 64) : '';
         try {
-            MpesaLog::create(['trans_id' => $checkout, 'log' => json_encode(['payment_id' => $paymentId] + (array) $request->all()), 'ip_address' => 'boda-stk']);
+            MpesaLog::create(['trans_id' => $checkout, 'log' => json_encode(['payment_id' => $paymentId] + (array) $request->json()->all()), 'ip_address' => 'boda-stk']);
         } catch (\Throwable $e) {
             Log::error('boda commission callback: raw body not kept', ['payment_id' => $paymentId, 'exception' => $e::class]);
         }

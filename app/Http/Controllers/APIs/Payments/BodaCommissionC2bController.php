@@ -22,7 +22,8 @@ use Illuminate\Support\Facades\Log;
  * URL authenticates (unset: nothing settles), callback.source:safaricom checks
  * the sender's address (a refused post is kept for replay), and the body's
  * shortcode must be the brand's. A post on a URL no secret matches is kept only
- * while that address check is on.
+ * while that address check is on. Only the JSON body is read, and it must carry
+ * the confirmation's own fields: a query string is refused outright.
  * The raw body goes to mpesa_logs first, so a run that failed can be replayed
  * (boda:ingest-paybill); the app log gets identifiers only, never the payer.
  * Always 200 with Safaricom's expected body; rejections go to the log.
@@ -33,8 +34,15 @@ class BodaCommissionC2bController extends Controller
 
     public function confirmation(Request $request, #[\SensitiveParameter] string $secret): Response
     {
+        // The JSON body only: input() would fill a missing key from the query string, and Safaricom relays any
+        // Daraja tenant's callback (STK, balance, status) to the URL that tenant chose, query string and all.
+        $fields = (array) $request->json()->all();
+        if ($request->getQueryString() !== null || ! self::confirmationShaped($fields)) {
+            Log::warning('boda paybill: post is not a C2B confirmation body, not kept', ['trans_id' => self::safeTransId($fields)]);
+
+            return $this->ack();
+        }
         $brand = $this->payments->brandForC2bSecret($secret);
-        $fields = (array) $request->all();
         if ($brand === null && ! $this->payments->anyBrandShortCode($fields['BusinessShortCode'] ?? null)) {
             // Another merchant's shortcode pointed at a URL of ours: not our money, so its payer is not kept.
             Log::warning('boda paybill: confirmation for a shortcode no brand has, on an unknown URL, not kept', [
@@ -65,7 +73,8 @@ class BodaCommissionC2bController extends Controller
                     severity: 'critical',
                     class: 'alert',
                     title: 'Boda Paybill payment on an unregistered URL',
-                    summary: 'A rider fee payment reached an old C2B URL. Run boda:register-paybill for the brand, then boda:match-paybill for the kept payments.',
+                    summary: 'A C2B post reached an old or unknown URL and was kept, not credited. Check each kept TransID on the M-Pesa statement first; '
+                        .'only then boda:match-paybill <TransID> <rider> --statement-checked. Run boda:register-paybill for the brand.',
                     subject: ['type' => 'boda_paybill', 'id' => 'unknown_url'],
                     data: ['ip' => $request->ip()],
                     dedupeKey: 'boda.paybill.unknown_url',
@@ -149,6 +158,18 @@ class BodaCommissionC2bController extends Controller
         } catch (\Throwable) {
             // The DB may be what failed: the Pull backstop still finds the payment.
         }
+    }
+
+    /** A body that itself carries what a C2B confirmation must: TransID, TransAmount and BusinessShortCode. */
+    private static function confirmationShaped(array $fields): bool
+    {
+        foreach (['TransID', 'TransAmount', 'BusinessShortCode'] as $key) {
+            if (! is_scalar($fields[$key] ?? null) || trim((string) $fields[$key]) === '') {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /** @param  array<string, mixed>  $fields */

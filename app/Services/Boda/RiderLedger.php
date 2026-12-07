@@ -402,7 +402,7 @@ final class RiderLedger
             return [];
         }
         $payments = DB::table('boda_commission_payments')->where('rider_id', $riderId)->whereIn('ledger_id', array_values($ledgerIds))
-            ->orderBy('id')->get(['id', 'ledger_id', 'mpesa_receipt', 'paid_at', 'via']);
+            ->orderBy('id')->get(['id', 'ledger_id', 'mpesa_receipt', 'paid_at', 'completed_at', 'via']);
 
         $out = [];
         foreach ($standing as $day => $byLedger) {
@@ -414,7 +414,8 @@ final class RiderLedger
                         'mpesa_receipt' => $p->mpesa_receipt,
                         'amount' => CommissionPolicy::kes($cents),
                         'via' => $p->via,
-                        'paid_at' => $p->paid_at !== null ? CarbonImmutable::parse((string) $p->paid_at, 'UTC')->toIso8601String() : null,
+                        // Settled without Safaricom's time (stkQuery, an untimed Pull row): when it settled, as before.
+                        'paid_at' => ($p->paid_at ?? $p->completed_at) !== null ? CarbonImmutable::parse((string) ($p->paid_at ?? $p->completed_at), 'UTC')->toIso8601String() : null,
                     ];
                 }
             }

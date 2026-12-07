@@ -78,7 +78,15 @@ class WalletC2bConfirmationController extends Controller
             return $this->ack();
         }
 
-        $fields = (array) $request->all();
+        // The JSON body only: input() fills a missing key from the query string, and Safaricom relays
+        // any Daraja tenant's callback to the URL it chose, query and all. A query string is refused.
+        $fields = (array) $request->json()->all();
+        if ($request->getQueryString() !== null || ! is_scalar($fields['TransID'] ?? null) || ! is_scalar($fields['TransAmount'] ?? null)
+            || ! is_scalar($fields['BusinessShortCode'] ?? null)) {
+            Log::warning('wallet c2b: post is not a C2B confirmation body, not recorded', ['ip' => $request->ip()]);
+
+            return $this->ack();
+        }
 
         // THE ONLY CALL IN THE CODEBASE THAT PASSES trustedForWallet: true.
         //

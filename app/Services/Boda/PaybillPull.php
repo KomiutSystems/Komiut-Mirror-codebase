@@ -171,7 +171,8 @@ final class PaybillPull
             $receipts = $held->pluck('paid_at', 'mpesa_receipt');
             // Only a settled holder is done: an unsettled one (an unverified callback receipt) takes Pull as its proof.
             $settled = $held->whereNotNull('ledger_id')->pluck('mpesa_receipt', 'mpesa_receipt');
-            $utc = $this->clock($payments, $kept->map(fn (object $k) => $k->paid_at)->union($receipts)->all());
+            // Safaricom's times only (a row kept or settled without one has none): a kept copy's, else the receipt's.
+            $utc = $this->clock($payments, $kept->map(fn (object $k) => $k->paid_at)->filter()->union($receipts->filter())->all());
 
             $clean = true;
             foreach ($payments as $transId => $row) {
@@ -334,13 +335,35 @@ final class PaybillPull
         Log::error('boda paybill pull: gap past what Safaricom keeps', ['brand' => $brand, 'short_code' => $code]);
     }
 
-    /** Support: the gap's window was checked against the statement (missing payments booked). */
-    public function closeGap(string $brand, string $code): bool
+    /**
+     * Support checked [checkedFrom (default: the gap's start), checkedTo] against
+     * the statement. Only a gap wholly inside that is cleared; one that widened
+     * since starts at checkedTo instead, still open and alerted. A check that
+     * began after the gap's start clears nothing. Compare-and-set on the window
+     * as read, so a run widening it meanwhile is never cleared unseen.
+     *
+     * @return array{0: string, 1: ?Carbon, 2: ?Carbon} closed|narrowed|unchecked|none, and the window still open
+     */
+    public function closeGap(string $brand, string $code, Carbon $checkedTo, ?Carbon $checkedFrom = null): array
     {
         $row = $this->state($brand)->get(self::norm($code));
+        if ($row === null || $row->gap_from === null) {
+            return ['none', null, null];
+        }
+        $from = Carbon::parse((string) $row->gap_from, 'UTC');
+        $to = Carbon::parse((string) $row->gap_to, 'UTC');
+        $asRead = fn () => DB::table('boda_pull_shortcodes')->where('id', $row->id)->where('gap_from', $row->gap_from)->where('gap_to', $row->gap_to);
+        if ($checkedFrom !== null && $checkedFrom->gt($from)) {
+            return ['unchecked', $from, $to];
+        }
+        if ($checkedTo->gte($to)) {
+            return $asRead()->update(['gap_from' => null, 'gap_to' => null, 'updated_at' => now()]) > 0 ? ['closed', null, null] : ['unchecked', $from, $to];
+        }
+        if ($checkedTo->gt($from) && $asRead()->update(['gap_from' => $checkedTo, 'updated_at' => now()]) > 0) {
+            return ['narrowed', $checkedTo, $to];
+        }
 
-        return $row !== null && $row->gap_from !== null
-            && DB::table('boda_pull_shortcodes')->where('id', $row->id)->update(['gap_from' => null, 'gap_to' => null, 'updated_at' => now()]) > 0;
+        return ['unchecked', $from, $to];
     }
 
     /** Whether Pull on this code would record a payment to $account (the filter payments() applies). */
@@ -578,7 +601,8 @@ final class PaybillPull
             class: 'alert',
             title: 'Boda fee payments may be missing',
             summary: "{$brand} shortcode {$code} was never fully pulled from {$from->toIso8601String()} to {$to->toIso8601String()}, and Pull keeps only "
-                .self::MAX_HOURS.'h. Check the statement for BR/KP payments in that window we do not hold and record each with boda:book-paybill, then boda:close-pull-gap '."{$brand} {$code}.",
+                .self::MAX_HOURS.'h. Check the statement for BR/KP payments in that window we do not hold and record each with boda:book-paybill, then boda:close-pull-gap '
+                ."{$brand} {$code} --checked-from={$from->toIso8601String()} --checked-to={$to->toIso8601String()} (the window you checked).",
             brand: $brand,
             subject: ['type' => 'boda_paybill', 'id' => 'pull_gap'],
             data: ['short_code' => $code, 'gap_from' => $from->toIso8601String(), 'gap_to' => $to->toIso8601String()],

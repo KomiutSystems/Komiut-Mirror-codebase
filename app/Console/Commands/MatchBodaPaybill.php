@@ -13,7 +13,8 @@ class MatchBodaPaybill extends Command
 {
     protected $signature = 'boda:match-paybill {trans_id : the M-Pesa code} {rider : boda rider id}
         {--as-new : book it as a new Paybill payment by the rider, never onto a prompt (a second payment, statement checked)}
-        {--any-shortcode : accept a payment to an unlisted shortcode that came on the brand C2B URL}';
+        {--any-shortcode : accept a payment to an unlisted shortcode that came on the brand C2B URL (needs --statement-checked)}
+        {--statement-checked : the transaction is on the brand M-Pesa statement as kept; required for one kept from an unknown URL or with --any-shortcode}';
 
     protected $description = 'Attach an unmatched boda fee Paybill payment to a rider and settle it';
 
@@ -25,9 +26,12 @@ class MatchBodaPaybill extends Command
 
             return self::FAILURE;
         }
-        $result = $payments->matchPaybill((string) $this->argument('trans_id'), $rider, (bool) $this->option('as-new'), (bool) $this->option('any-shortcode'));
+        $result = $payments->matchPaybill((string) $this->argument('trans_id'), $rider, (bool) $this->option('as-new'), (bool) $this->option('any-shortcode'),
+            (bool) $this->option('statement-checked'));
         if (is_string($result)) {
-            $this->error($result);
+            $this->error($result === 'statement_unchecked'
+                ? 'statement_unchecked: neither its URL nor its shortcode proves the money reached us. Find it on the M-Pesa statement, then pass --statement-checked.'
+                : $result);
 
             return self::FAILURE;
         }
