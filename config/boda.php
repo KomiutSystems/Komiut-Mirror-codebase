@@ -79,6 +79,8 @@ return [
         'lookback_hours' => 48,
         // A send no callback claims closes after this; a timed-out prompt leaves me.payment then too.
         'unclaimed_minutes' => 15,
+        // Fixed root for the callback URLs sent to Safaricom; never the request's own host.
+        'callback_root' => env('BODA_CALLBACK_ROOT', env('APP_URL')),
         'brands' => [
             'komiut' => [
                 'short_code' => env('KOMIUT_BODA_MPESA_SHORT_CODE'),
@@ -89,6 +91,8 @@ return [
                 'paybill_short_code' => env('KOMIUT_BODA_MPESA_PAYBILL'),
                 // Comma-separated shortcodes this brand took Paybill payments on before; still credited.
                 'previous_paybill_short_codes' => env('KOMIUT_BODA_MPESA_PAYBILL_PREVIOUS'),
+                // Earlier prompt shortcodes as "code:passkey,..." (same Daraja app): prompts sent on them stay verifiable.
+                'previous_short_codes' => env('KOMIUT_BODA_MPESA_PREVIOUS_SHORT_CODES'),
                 // In the C2B confirmation URL registered with Safaricom. Unset: Paybill is off.
                 'c2b_secret' => env('KOMIUT_BODA_C2B_SECRET'),
             ],
@@ -101,6 +105,8 @@ return [
                 'paybill_short_code' => env('SAFIRI_BODA_MPESA_PAYBILL'),
                 // Comma-separated shortcodes this brand took Paybill payments on before; still credited.
                 'previous_paybill_short_codes' => env('SAFIRI_BODA_MPESA_PAYBILL_PREVIOUS'),
+                // Earlier prompt shortcodes as "code:passkey,..." (same Daraja app): prompts sent on them stay verifiable.
+                'previous_short_codes' => env('SAFIRI_BODA_MPESA_PREVIOUS_SHORT_CODES'),
                 // In the C2B confirmation URL registered with Safaricom. Unset: Paybill is off.
                 'c2b_secret' => env('SAFIRI_BODA_C2B_SECRET'),
             ],

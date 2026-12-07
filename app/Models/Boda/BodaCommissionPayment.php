@@ -27,7 +27,7 @@ class BodaCommissionPayment extends Model
 
     protected $fillable = [
         'brand', 'rider_id', 'amount_cents', 'phone', 'via', 'status', 'failure', 'short_code',
-        'rail_reference', 'callback_nonce', 'mpesa_receipt', 'idempotency_key', 'ledger_id', 'checks', 'next_check_at', 'paid_at', 'completed_at',
+        'rail_reference', 'callback_nonce', 'mpesa_receipt', 'idempotency_key', 'ledger_id', 'checks', 'next_check_at', 'answered_at', 'paid_at', 'completed_at',
     ];
 
     protected $hidden = ['callback_nonce', 'idempotency_key'];
@@ -38,6 +38,7 @@ class BodaCommissionPayment extends Model
         'ledger_id' => 'integer',
         'checks' => 'integer',
         'next_check_at' => 'datetime',
+        'answered_at' => 'datetime',
         'paid_at' => 'datetime',
         'completed_at' => 'datetime',
     ];

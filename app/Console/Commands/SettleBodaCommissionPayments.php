@@ -16,8 +16,9 @@ class SettleBodaCommissionPayments extends Command
 
     public function handle(CommissionPayments $payments): int
     {
-        $expired = $payments->expire();
+        // Recovery first: nothing is closed past the lookback before it was asked about once more.
         $r = $payments->recover();
+        $expired = $payments->expire();
         if ($expired + $r['recovered'] + $r['closed'] + $r['failures'] > 0) {
             $this->info("timed_out={$expired} recovered={$r['recovered']} closed={$r['closed']} failures={$r['failures']}");
         }
