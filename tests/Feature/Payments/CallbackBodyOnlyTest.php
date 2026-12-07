@@ -168,7 +168,7 @@ final class CallbackBodyOnlyTest extends QueueTestCase
 
         $this->fromSafaricom($url.'?'.http_build_query($body), $this->balanceResult())->assertOk();
         $this->fromSafaricom($url.'?x=1', ['TransID' => 'BILLQ00002'] + $body)->assertOk();
-        $this->fromSafaricom($url, ['TransID' => 'BILLQ00003', 'BillRefNumber' => $invoice->invoice_number])->assertOk();
+        $this->fromSafaricom($url, ['TransAmount' => '600', 'BillRefNumber' => $invoice->invoice_number])->assertOk();
         $this->assertSame(0, InvoicePayment::withoutGlobalScopes()->count());
 
         $this->fromSafaricom($url, $body)->assertOk()->assertSee('Confirmed');
