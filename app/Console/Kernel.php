@@ -118,6 +118,8 @@ class Kernel extends ConsoleKernel
 
         // Boda fee prompts: times out the unanswered, settles any Daraja confirms.
         $schedule->command('boda:settle-commission-payments')->everyMinute()->withoutOverlapping(5)->onOneServer();
+        // Fee payments Safaricom took but never confirmed to us: replayed from mpesa_logs, else pulled.
+        $schedule->command('boda:pull-paybill')->hourlyAt(25)->withoutOverlapping(30)->onOneServer();
 
         // The float check. Read-only and it repairs nothing: a wallet that is
         // wrong needs a human to decide who is owed what. Exits non-zero on a
@@ -133,7 +135,8 @@ class Kernel extends ConsoleKernel
 
         // Dates boda charges written by a host still on pre-day-account code, then
         // checks day accounts against the ledger. Idempotent; cheap with no undated rows.
-        $schedule->command('boda:reconcile-days --backfill')->hourly()->withoutOverlapping()->onOneServer();
+        // A run killed mid-way (deploy roll) must not hold the lock for the default 24h.
+        $schedule->command('boda:reconcile-days --backfill')->hourly()->withoutOverlapping(90)->onOneServer();
 
         // Accrue what the SACCOs are owed, once the business day has closed.
         // 03:30 EAT (00:30 UTC) -- after the 03:00 boundary so the day it sweeps
@@ -151,7 +154,8 @@ class Kernel extends ConsoleKernel
             ->when(fn () => (bool) config('services.mpesa_pull.scheduled'));
         $schedule->command('bookings:release-expired')->everyMinute()->withoutOverlapping()->onOneServer();
         // Boda: advance stalled dispatch, end stale searches, offline silent riders, cancel abandoned rides.
-        $schedule->command('boda:sweep')->everyMinute()->withoutOverlapping()->onOneServer();
+        // Also the midnight commission_unpaid enforcer: a killed run frees the lock in 2 minutes, not 24h.
+        $schedule->command('boda:sweep')->everyMinute()->withoutOverlapping(2)->onOneServer();
         $schedule->command('boda:recover-offer-withdrawals')->everyMinute()->withoutOverlapping(1)->onOneServer();
         $schedule->command('tracing:flush')->everyMinute()->withoutOverlapping()->onOneServer()
             ->when(fn () => (bool) config('tracing.enabled', false));

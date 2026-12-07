@@ -7,7 +7,11 @@ namespace App\Console\Commands;
 use App\Services\Boda\CommissionPayments;
 use Illuminate\Console\Command;
 
-/** Registers a boda brand's C2B confirmation URL with Safaricom, so Paybill payments reach us. */
+/**
+ * Registers a boda brand's C2B confirmation URL with Safaricom, so Paybill payments
+ * reach us. Riders are shown the Paybill only once this has succeeded for the
+ * brand's current shortcode and URL: run it again after rotating the secret.
+ */
 class RegisterBodaPaybill extends Command
 {
     protected $signature = 'boda:register-paybill {brand : komiut or safiri}';
@@ -17,12 +21,12 @@ class RegisterBodaPaybill extends Command
     public function handle(CommissionPayments $payments): int
     {
         $brand = (string) $this->argument('brand');
-        $client = $payments->client($brand);
+        $client = $payments->c2bClient($brand);
         $shortCode = $payments->paybillShortCode($brand);
         $confirmation = $payments->c2bConfirmationUrl($brand);
         $validation = $payments->c2bValidationUrl($brand);
         if ($client === null || $shortCode === null || $confirmation === null || $validation === null) {
-            $this->error("{$brand}: Daraja credentials, the shortcode and the C2B secret must all be set first.");
+            $this->error("{$brand}: the Daraja consumer key and secret, the shortcode and the C2B secret must all be set first.");
 
             return self::FAILURE;
         }
@@ -37,6 +41,11 @@ class RegisterBodaPaybill extends Command
         $this->line("{$brand} {$shortCode}: ".json_encode(array_intersect_key($answer, array_flip(['ResponseCode', 'ResponseDescription', 'errorCode', 'errorMessage']))));
 
         // v2 answers success as "00000000".
-        return preg_match('/^0+$/', (string) ($answer['ResponseCode'] ?? '')) === 1 ? self::SUCCESS : self::FAILURE;
+        if (preg_match('/^0+$/', (string) ($answer['ResponseCode'] ?? '')) !== 1) {
+            return self::FAILURE;
+        }
+        $payments->recordRegistration($brand, $shortCode);
+
+        return self::SUCCESS;
     }
 }

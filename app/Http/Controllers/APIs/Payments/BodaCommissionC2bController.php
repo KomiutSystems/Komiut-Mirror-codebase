@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\APIs\Payments;
 
 use App\Http\Controllers\Controller;
+use App\Models\MpesaLog;
 use App\Services\Boda\CommissionPayments;
 use App\Services\Platform\PlatformEvent;
 use App\Services\Platform\PlatformNotifier;
@@ -20,6 +21,8 @@ use Illuminate\Support\Facades\Log;
  * URL authenticates (unset: nothing settles), callback.source:safaricom checks
  * the sender's address (a refused post is kept for replay), and the body's
  * shortcode must be the brand's.
+ * The raw body goes to mpesa_logs first, so a run that failed can be replayed
+ * (boda:ingest-paybill); the app log gets identifiers only, never the payer.
  * Always 200 with Safaricom's expected body; rejections go to the log.
  */
 class BodaCommissionC2bController extends Controller
@@ -29,12 +32,18 @@ class BodaCommissionC2bController extends Controller
     public function confirmation(Request $request, string $secret): Response
     {
         $brand = $this->payments->brandForC2bSecret($secret);
+        $fields = (array) $request->all();
+        $this->keepRaw($brand ?? '', $fields);
         if ($brand === null) {
             // From Safaricom's address (callback.source passed), on a URL no brand owns:
             // a rotated secret or stale registration. Kept, so the payment is never lost.
             Log::error('boda paybill: confirmation on an unknown URL, kept for support', ['ip' => $request->ip()]);
             try {
-                $this->payments->keep('', (array) $request->all(), 'unknown_url');
+                $this->payments->keep('', $fields, 'unknown_url');
+            } catch (\Throwable $e) {
+                $this->failed('', $fields, $e);
+            }
+            try {
                 app(PlatformNotifier::class)->dispatch(new PlatformEvent(
                     event: 'boda.paybill.unknown_url',
                     severity: 'critical',
@@ -47,26 +56,69 @@ class BodaCommissionC2bController extends Controller
                     windowMinutes: 60,
                 ));
             } catch (\Throwable $e) {
-                report($e);
+                report(new \RuntimeException('boda paybill: unknown URL alert failed: '.$e::class));
             }
 
             return $this->ack();
         }
 
-        $fields = (array) $request->all();
         try {
             $outcome = $this->payments->recordPaybill($brand, $fields);
-            Log::info('boda paybill: confirmation', ['brand' => $brand, 'trans_id' => $fields['TransID'] ?? null, 'outcome' => $outcome]);
+            Log::info('boda paybill: confirmation', ['brand' => $brand, 'trans_id' => self::safeTransId($fields), 'outcome' => $outcome]);
         } catch (\Throwable $e) {
-            // Kept whole in the log: Safaricom will not send it again.
-            Log::error('boda paybill: recording failed', [
-                'brand' => $brand, 'trans_id' => $fields['TransID'] ?? null, 'amount' => $fields['TransAmount'] ?? null,
-                'account' => $fields['BillRefNumber'] ?? null, 'error' => $e->getMessage(),
-            ]);
-            report($e);
+            $this->failed($brand, $fields, $e);
         }
 
         return $this->ack();
+    }
+
+    /** @param  array<string, mixed>  $fields */
+    private function keepRaw(string $brand, array $fields): void
+    {
+        try {
+            MpesaLog::create(['trans_id' => mb_substr((string) (self::safeTransId($fields) ?? ''), 0, 64), 'log' => json_encode($fields), 'ip_address' => 'boda-c2b:'.$brand]);
+        } catch (\Throwable $e) {
+            Log::error('boda paybill: raw body not kept', ['brand' => $brand, 'trans_id' => self::safeTransId($fields), 'exception' => $e::class]);
+        }
+    }
+
+    /**
+     * Identifiers only: a DB error's message carries its bindings (the payer's
+     * number, name and typed account), so neither it nor the exception is logged.
+     * The body is in mpesa_logs; the Pull backstop and support replay it.
+     *
+     * @param  array<string, mixed>  $fields
+     */
+    private function failed(string $brand, array $fields, \Throwable $e): void
+    {
+        $transId = self::safeTransId($fields);
+        $amount = is_numeric($fields['TransAmount'] ?? null) ? (string) $fields['TransAmount'] : null;
+        Log::error('boda paybill: recording failed', ['brand' => $brand, 'trans_id' => $transId, 'amount' => $amount, 'exception' => $e::class]);
+        report(new \RuntimeException('boda paybill: recording failed: '.$e::class));
+        try {
+            app(PlatformNotifier::class)->dispatch(new PlatformEvent(
+                event: 'boda.paybill.record_failed',
+                severity: 'critical',
+                class: 'alert',
+                title: 'Boda fee payment not recorded',
+                summary: 'M-Pesa '.($transId ?? '(no TransID)').' (KES '.($amount ?? '?').') could not be recorded. Its body is in mpesa_logs: boda:ingest-paybill '.($brand !== '' ? $brand : '<brand>').' '.($transId ?? '<TransID>').' --from-log.',
+                brand: $brand !== '' ? $brand : null,
+                subject: ['type' => 'boda_paybill', 'id' => $transId ?? 'unknown'],
+                data: ['trans_id' => $transId, 'amount' => $amount, 'exception' => $e::class],
+                dedupeKey: 'boda.paybill.record_failed:'.($transId ?? 'unknown'),
+                windowMinutes: 1440,
+            ));
+        } catch (\Throwable) {
+            // The DB may be what failed: the Pull backstop still finds the payment.
+        }
+    }
+
+    /** @param  array<string, mixed>  $fields */
+    private static function safeTransId(array $fields): ?string
+    {
+        $id = is_scalar($fields['TransID'] ?? null) ? strtoupper(trim((string) $fields['TransID'])) : '';
+
+        return preg_match('/^[A-Z0-9]{1,32}$/', $id) === 1 ? $id : null;
     }
 
     /** Only called if Safaricom enables external validation: every payment is accepted. */

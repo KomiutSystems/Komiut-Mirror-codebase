@@ -153,9 +153,52 @@ final class CommissionPayments
         $c = (array) config("boda.commission_payments.brands.{$brand}", []);
         $set = fn (string $k): bool => trim((string) ($c[$k] ?? '')) !== '';
         $stk = $set('short_code') && $set('consumer_key') && $set('consumer_secret') && $set('pass_key');
-        $paybill = ($set('paybill_short_code') || $set('short_code')) && self::usableSecret($c['c2b_secret'] ?? null) !== null;
 
-        return $stk || $paybill;
+        return $stk || self::paybillRegistered($brand);
+    }
+
+    /**
+     * Whether Safaricom accepted the brand's current confirmation URL on its
+     * current Paybill (boda:register-paybill). Until then no rider is shown it.
+     */
+    public static function paybillRegistered(string $brand): bool
+    {
+        $c = (array) config("boda.commission_payments.brands.{$brand}", []);
+        $code = ltrim(trim((string) ($c['paybill_short_code'] ?? '')) ?: trim((string) ($c['short_code'] ?? '')), '0');
+        $secret = self::usableSecret($c['c2b_secret'] ?? null);
+        if ($code === '' || $secret === null) {
+            return false;
+        }
+        $row = DB::table('boda_paybill_registrations')->where('brand', $brand)->first(['short_code', 'url_hash']);
+
+        return $row !== null && ltrim((string) $row->short_code, '0') === $code
+            && hash_equals((string) $row->url_hash, hash('sha256', self::confirmationUrlFor($secret)));
+    }
+
+    /** Called once Safaricom answers ResponseCode 0 to registering the brand's current URL. */
+    public function recordRegistration(string $brand, string $shortCode): void
+    {
+        $url = $this->c2bConfirmationUrl($brand);
+        if ($url === null) {
+            return;
+        }
+        DB::table('boda_paybill_registrations')->upsert([[
+            'brand' => $brand, 'short_code' => trim($shortCode), 'url_hash' => hash('sha256', $url),
+            'registered_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+        ]], ['brand'], ['short_code', 'url_hash', 'registered_at', 'updated_at']);
+    }
+
+    /** A client on the brand's Paybill for C2B registration and Pull: those need only the app's consumer keys. */
+    public function c2bClient(string $brand): ?DarajaClient
+    {
+        $c = (array) config("boda.commission_payments.brands.{$brand}", []);
+        $code = $this->paybillShortCode($brand);
+        if ($code === null || trim((string) ($c['consumer_key'] ?? '')) === '' || trim((string) ($c['consumer_secret'] ?? '')) === '') {
+            return null;
+        }
+
+        return new DarajaClient((string) $c['consumer_key'], (string) $c['consumer_secret'], $code, (string) ($c['pass_key'] ?? ''),
+            (bool) config('boda.commission_payments.live', true));
     }
 
     /** What the rider types as the account on a Paybill payment. */
@@ -225,12 +268,12 @@ final class CommissionPayments
         return self::usableSecret(config("boda.commission_payments.brands.{$brand}.c2b_secret"));
     }
 
-    /** me.commission.paybill: null until the brand takes Paybill payments. */
+    /** me.commission.paybill: null until the brand's confirmation URL is registered. */
     public function paybill(BodaRider $rider): ?array
     {
         $code = $this->paybillShortCode((string) $rider->brand);
 
-        return $code !== null && $this->c2bSecret((string) $rider->brand) !== null
+        return $code !== null && self::paybillRegistered((string) $rider->brand)
             ? ['business_number' => $code, 'account' => self::account($rider)]
             : null;
     }
@@ -253,7 +296,12 @@ final class CommissionPayments
     {
         $secret = $this->c2bSecret($brand);
 
-        return $secret === null ? null : self::callbackRoot().'/api/boda/commission/c2b/'.$secret.'/confirmation';
+        return $secret === null ? null : self::confirmationUrlFor($secret);
+    }
+
+    private static function confirmationUrlFor(string $secret): string
+    {
+        return self::callbackRoot().'/api/boda/commission/c2b/'.$secret.'/confirmation';
     }
 
     public function c2bValidationUrl(string $brand): ?string
@@ -1077,7 +1125,7 @@ final class CommissionPayments
                 $out['recovered'] += (int) ($this->route($row, null) === 'settled');
             } catch (\Throwable $e) {
                 $out['failures']++;
-                Log::error('boda paybill: settling failed again, continuing', ['trans_id' => $row->trans_id, 'exception' => $e::class, 'error' => $e->getMessage()]);
+                Log::error('boda paybill: settling failed again, continuing', ['trans_id' => $row->trans_id, 'exception' => $e::class]);
             }
         }
 
@@ -1110,7 +1158,7 @@ final class CommissionPayments
             } catch (\Throwable $e) {
                 $out['failures']++;
                 $this->backOff($payment);
-                Log::error('boda commission: recovery failed for one payment, continuing', ['payment_id' => $payment->id, 'exception' => $e::class, 'error' => $e->getMessage()]);
+                Log::error('boda commission: recovery failed for one payment, continuing', ['payment_id' => $payment->id, 'exception' => $e::class]);
             }
         }
 
