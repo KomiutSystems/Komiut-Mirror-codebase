@@ -1411,6 +1411,8 @@ final class CommissionPaymentsTest extends QueueTestCase
         $this->artisan('boda:settle-commission-payments')->assertSuccessful();
         $this->assertSame('completed', $q->refresh()->status);
         $this->assertSame(2, BodaRiderLedgerEntry::where('kind', 'commission_payment')->count());
+        // A prompt's own C2B on an earlier prompt shortcode is still this brand's.
+        $this->assertEqualsCanonicalizing(['7000000', '4123456', '5999999'], app(CommissionPayments::class)->paybillShortCodes('testing'));
     }
 
     #[Test]
