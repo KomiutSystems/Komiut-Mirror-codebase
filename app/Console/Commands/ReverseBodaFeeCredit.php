@@ -30,7 +30,7 @@ class ReverseBodaFeeCredit extends Command
         }
         $result = $payments->reverseManualCredit((int) $this->argument('payment'), $reason);
         if (is_string($result)) {
-            $this->error($result === 'not_manual' ? 'not_manual: only a credit support made (book-paybill, match-paybill) is reversed here.' : $result);
+            $this->error($result === 'not_manual' ? 'not_manual: only a credit support made (book-paybill, match-paybill, settle-payment --adjusted) is reversed here.' : $result);
 
             return self::FAILURE;
         }

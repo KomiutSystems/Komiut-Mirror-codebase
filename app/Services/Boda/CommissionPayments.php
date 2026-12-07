@@ -640,12 +640,6 @@ final class CommissionPayments
         if ($row->payment_id !== null && BodaCommissionPayment::whereKey($row->payment_id)->whereNotNull('ledger_id')->exists()) {
             return 'already_matched';
         }
-        $own = $this->ownPrompt($row, $brand);
-        if ($own !== null && $own->failure === self::DUPLICATE) {
-            // Closed for good, its own money on another payment: anything paid to KP<id> is a new payment.
-            $asNew = $asNew || (int) $own->rider_id === (int) $rider->id;
-            $own = null;
-        }
         if ($this->kpRefused($row, $brand, $rider, $asNew)) {
             return 'prompt_receipt_unknown';
         }
@@ -665,6 +659,10 @@ final class CommissionPayments
             return $outcome;
         }
         $payment = BodaCommissionPayment::findOrFail($paymentId);
+        if (! $payment->isSettled() && $payment->failure === self::DUPLICATE) {
+            // Credited by support's adjustment (settle-payment --adjusted): nothing more.
+            return 'adjusted';
+        }
 
         return (int) $payment->rider_id === (int) $rider->id ? $payment : 'other_rider';
     }
@@ -854,9 +852,12 @@ final class CommissionPayments
             if ($prompt !== null) {
                 $p = BodaCommissionPayment::whereKey($prompt->id)->lockForUpdate()->first();
                 if ($p->failure === self::DUPLICATE) {
-                    $this->markKept($fresh, 'prompt_mismatch');
+                    if ($p->mpesa_receipt !== $transId) {
+                        $this->markKept($fresh, $p->mpesa_receipt !== null ? 'second_payment' : 'prompt_mismatch');
 
-                    return 'unmatched';
+                        return 'unmatched';
+                    }
+                    // Its own transaction, already credited by support's adjustment: linked, so no longer kept; route credits nothing.
                 }
                 if ($p->mpesa_receipt !== null && $p->mpesa_receipt !== $transId) {
                     // The prompt was paid by another transaction: this one is a second payment.
@@ -882,7 +883,7 @@ final class CommissionPayments
                             $this->alertAdopted($p, $transId);
                         }
                     }
-                } elseif ($p->ledger_id === null && $manual !== null) {
+                } elseif ($p->ledger_id === null && $manual !== null && $p->failure !== self::DUPLICATE) {
                     $p->forceFill(['manual' => $manual])->save();
                 }
                 $paymentId = $p->id;
@@ -955,7 +956,11 @@ final class CommissionPayments
         $this->blocking = [];
         $own = $this->ownPrompt($row, $brand);
         if ($own !== null && $own->failure === self::DUPLICATE) {
-            $asNew = $asNew || (int) $own->rider_id === (int) $rider->id;
+            // Closed for good: its own transaction is the one it holds (linked, never credited); anything else is
+            // a new payment only with --as-new (a plain match is kept, never credited).
+            if (! $asNew && $own->mpesa_receipt === (string) $row->trans_id) {
+                return false;
+            }
             $own = null;
         }
         if ($asNew && $own !== null && ($own->ledger_id === null || $own->mpesa_receipt === null || $own->mpesa_receipt === (string) $row->trans_id)) {
@@ -984,7 +989,8 @@ final class CommissionPayments
     /**
      * For a KP<id> row: prompts of the rider credited or the one the id names, on
      * its shortcode, whose own transaction is unknown: settled without a receipt,
-     * or open with no final answer. Empty for any other account.
+     * or open with no final answer; sent no more than 48h before it was paid.
+     * Empty for any other account.
      *
      * @return list<int>
      */
@@ -1000,6 +1006,9 @@ final class CommissionPayments
         return BodaCommissionPayment::where('brand', $brand)->where('via', BodaCommissionPayment::STK)->whereIn('rider_id', $riders)
             ->whereRaw("ltrim(coalesce(short_code, ''), '0') = ?", [ltrim(trim((string) $row->short_code), '0')])
             ->whereNull('mpesa_receipt')
+            // A prompt's own transaction is paid while it is on the phone: one sent over Pull's 48h (+slack) before this was paid can't be it.
+            ->when($row->paid_at !== null, fn (Builder $q) => $q->where('created_at', '>', Carbon::parse((string) $row->paid_at, 'UTC')
+                ->subHours(PaybillPull::MAX_HOURS)->subSeconds(PullTransactionImporter::MAX_CLOCK_DRIFT)))
             ->where(fn (Builder $q) => $q->whereNotNull('ledger_id')
                 ->orWhere(fn (Builder $q) => $q->whereIn('status', [BodaCommissionPayment::PENDING, BodaCommissionPayment::TIMED_OUT])->whereNull('answered_at')))
             ->orderBy('id')->pluck('id')->map(fn ($v): int => (int) $v)->all();
@@ -1613,7 +1622,7 @@ final class CommissionPayments
                 $p = BodaCommissionPayment::findOrFail($id);
                 $this->announce($p);
                 $this->alertPayment($p, 'boda.payment.closed_past_lookback', 'high', 'Boda fee prompt closed',
-                    'M-Pesa refused this prompt and it is closed past the '.self::lookbackHours().'h lookback. If the statement shows it paid: boda:settle-payment, or its kept KP<id> payment with boda:match-paybill.', []);
+                    'M-Pesa refused this prompt and it is closed past the '.self::lookbackHours().'h lookback. If the statement shows it paid: its kept KP<id> payment with boda:match-paybill;'.self::statementSteps($p), ['steps' => self::statementSteps($p)]);
             }
         }
         // No final stkQuery answer (non-final code, none at all): never closed, no longer asked; support decides.
@@ -1631,12 +1640,12 @@ final class CommissionPayments
         }
     }
 
-    /** What support does with a prompt found, or not, on the statement: no command credits it past Pull's 48h. */
+    /** What support does with a prompt found, or not, on the statement past Pull's 48h. */
     private static function statementSteps(BodaCommissionPayment $p, string $transId = '<TransID>'): string
     {
         $from = self::bookableFrom($p->created_at)->setTimezone('Africa/Nairobi')->format('m-d H:i');
 
-        return " Paid, none credited after {$from}: super ledger adjustment 'fee payment {$p->id} {$transId}', then settle-payment {$p->id} --adjusted --statement-checked."
+        return " Paid, none credited after {$from}: settle-payment {$p->id} --adjusted --trans-id={$transId} --statement-checked."
             .($p->failure === self::UNCONFIRMED ? ' Not paid: --unpaid --statement-checked.' : '');
     }
 
@@ -1645,7 +1654,7 @@ final class CommissionPayments
     {
         $open = BodaCommissionPayment::where('brand', $brand)->where('failure', self::UNANSWERED)->whereNull('ledger_id')
             ->whereIn('status', [BodaCommissionPayment::PENDING, BodaCommissionPayment::TIMED_OUT])->count();
-        $steps = "paid past 48h: super ledger adjustment 'fee payment <id> <TransID>', then settle-payment <id> --adjusted --statement-checked; absent: --unpaid --statement-checked.";
+        $steps = 'paid past 48h: settle-payment <id> --adjusted --trans-id=<TransID> --statement-checked; absent: --unpaid --statement-checked.';
         $this->alert(new PlatformEvent(
             event: 'boda.payment.unanswered',
             severity: 'high',
@@ -1879,53 +1888,70 @@ final class CommissionPayments
     }
 
     /**
-     * Support: a prompt every automated path missed (unconfirmed, unanswered,
-     * unverified_receipt), found on the statement past Pull's 48h, was credited
-     * by the super ledger adjustment noted "fee payment <id> ...". Closes it as
-     * duplicate (its money is on that entry), so no later stkQuery or copy
-     * credits it again. Credits nothing.
+     * Support: a prompt every automated path missed, found on the statement past
+     * Pull's 48h as $transId. In one transaction under the rider money lock (the
+     * order settle() takes): credits its amount by an adjustment tied to the
+     * payment, and closes it as duplicate holding $transId, so no stkQuery, copy
+     * or match of that transaction credits it again.
      *
-     * @return BodaCommissionPayment|string not_found|not_stk|settled|not_open|within_pull|no_adjustment
+     * @return BodaCommissionPayment|string invalid|not_found|not_stk|settled|not_open|within_pull|other_receipt|receipt_taken
      */
-    public function closeAdjusted(int $id): BodaCommissionPayment|string
+    public function closeAdjusted(int $id, string $transId): BodaCommissionPayment|string
     {
-        $payment = BodaCommissionPayment::find($id);
-        if ($payment === null || $payment->via !== BodaCommissionPayment::STK) {
-            return $payment === null ? 'not_found' : 'not_stk';
+        $transId = strtoupper(trim($transId));
+        if (preg_match('/^[A-Z0-9]{1,32}$/', $transId) !== 1) {
+            return 'invalid';
         }
-        $open = [self::UNCONFIRMED, self::UNANSWERED, self::UNVERIFIED_RECEIPT];
-        if ($payment->isSettled() || ! in_array($payment->failure, $open, true)) {
-            return $payment->isSettled() ? 'settled' : 'not_open';
+        $riderId = BodaCommissionPayment::whereKey($id)->value('rider_id');
+        if ($riderId === null) {
+            return 'not_found';
         }
-        if (self::bookableFrom($payment->created_at)->gt(now())) {
-            return 'within_pull';
-        }
-        $entry = BodaRiderLedgerEntry::where('rider_id', $payment->rider_id)->where('kind', BodaRiderLedgerEntry::ADJUSTMENT)
-            ->where('amount', CommissionPolicy::kes((int) $payment->amount_cents))->where('created_at', '>=', $payment->created_at)
-            ->where('note', '~*', '^\s*fee payment '.(int) $payment->id.'(\D|$)')->orderBy('id')->first();
-        if ($entry === null) {
-            return 'no_adjustment';
-        }
-        $closed = DB::transaction(function () use ($payment, $open, $entry): bool {
-            if (BodaCommissionPayment::whereKey($payment->id)->whereNull('ledger_id')->whereIn('failure', $open)
-                ->update(['status' => BodaCommissionPayment::FAILED, 'failure' => self::DUPLICATE]) === 0) {
-                return false;
+        $result = DB::transaction(function () use ($id, $transId, $riderId): BodaCommissionPayment|string {
+            $this->ledger->lockRider((int) $riderId);
+            $p = BodaCommissionPayment::whereKey($id)->lockForUpdate()->first();
+            if ($p->via !== BodaCommissionPayment::STK) {
+                return 'not_stk';
             }
+            if ($p->isSettled()) {
+                return 'settled';
+            }
+            if ($p->failure === self::DUPLICATE) {
+                return 'not_open';
+            }
+            if (self::bookableFrom($p->created_at)->gt(now())) {
+                return 'within_pull';
+            }
+            if ($p->mpesa_receipt !== null && $p->mpesa_receipt !== $transId) {
+                return 'other_receipt';
+            }
+            if (BodaCommissionPayment::where('mpesa_receipt', $transId)->whereKeyNot($p->id)->exists()) {
+                return 'receipt_taken';
+            }
+            $amount = CommissionPolicy::kes((int) $p->amount_cents);
+            $this->ledger->record((int) $p->rider_id, BodaRiderLedgerEntry::ADJUSTMENT, $amount, self::adjustedReference((int) $p->id), note: "fee payment {$p->id} {$transId}");
+            $entryId = (int) BodaRiderLedgerEntry::where('reference', self::adjustedReference((int) $p->id))->value('id');
+            $was = $p->failure;
+            $p->forceFill(['status' => BodaCommissionPayment::FAILED, 'failure' => self::DUPLICATE, 'mpesa_receipt' => $transId])->save();
+            $this->ledger->settle((int) $p->rider_id);
             AuditLogger::record('boda.fee_prompt.closed_adjusted', [
-                'payment_id' => (int) $payment->id, 'rider_id' => (int) $payment->rider_id, 'amount' => CommissionPolicy::kes((int) $payment->amount_cents),
-                'was' => $payment->failure, 'ledger_entry_id' => (int) $entry->id,
-            ], subject: ['type' => 'boda_commission_payment', 'id' => (string) $payment->id], brand: (string) $payment->brand);
+                'payment_id' => (int) $p->id, 'rider_id' => (int) $p->rider_id, 'amount' => $amount, 'trans_id' => $transId,
+                'was' => $was, 'ledger_entry_id' => $entryId,
+            ], subject: ['type' => 'boda_commission_payment', 'id' => (string) $p->id], brand: (string) $p->brand);
 
-            return true;
+            return $p;
         });
-        if (! $closed) {
-            // Settled meanwhile (stkQuery): support reverses the adjustment.
-            return $payment->refresh()->isSettled() ? 'settled' : 'not_open';
+        if ($result instanceof BodaCommissionPayment) {
+            Log::info('boda commission: prompt credited by adjustment and closed', ['payment_id' => $id]);
+            $this->announce($result->refresh());
         }
-        Log::info('boda commission: prompt closed, credited by a ledger adjustment', ['payment_id' => $id]);
-        $this->announce($payment->refresh());
 
-        return $payment;
+        return $result;
+    }
+
+    /** The ledger reference of the adjustment that credited a prompt closed --adjusted. */
+    public static function adjustedReference(int $paymentId): string
+    {
+        return 'commission_payment:'.$paymentId.':adjusted';
     }
 
     /**
@@ -1958,7 +1984,7 @@ final class CommissionPayments
         if ($payment === null) {
             return 'not_found';
         }
-        if (! self::manualCredits()->whereKey($id)->exists()) {
+        if (! self::manualCredits()->whereKey($id)->exists() && ! BodaRiderLedgerEntry::where('reference', self::adjustedReference($id))->exists()) {
             return 'not_manual';
         }
         $reference = self::reversalReference((int) $payment->id);

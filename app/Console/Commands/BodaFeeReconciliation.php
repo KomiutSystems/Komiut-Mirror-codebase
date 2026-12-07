@@ -18,8 +18,8 @@ use Illuminate\Support\Facades\Log;
  * Daily: per brand and shortcode, what fee payments were credited on the day
  * (count, KES), for support to tick against the M-Pesa statement, plus what is
  * still open (kept, unrouted, prompts without a final answer, alerts). Every
- * credit support made by hand that day (book-paybill, match-paybill), and every
- * reversal, line by line: TransID, amount, shortcode, rider id, statement time;
+ * credit support made by hand that day (book-paybill, match-paybill, settle-payment
+ * --adjusted), and every reversal, line by line: TransID, amount, shortcode, rider id, statement time;
  * and every prompt left open (no automated path can settle it), with its KES.
  * Never a phone, name or account. No operator is recorded for artisan runs.
  */
@@ -70,6 +70,9 @@ class BodaFeeReconciliation extends Command
         $adopted = DB::table('platform_notifications')->whereNull('resolved_at')->where('event', 'boda.payment.receipt_adopted')->orderBy('id')->get(['brand', 'data']);
         // By the day support made the credit: a booking is always older than 48h.
         $manual = CommissionPayments::manualCredits()->where('completed_at', '>=', $from)->where('completed_at', '<', $to)->orderBy('id')->get();
+        // Prompts support credited by adjustment (settle-payment --adjusted), by the day it was recorded.
+        $adjusted = BodaCommissionPayment::query()->join('boda_rider_ledger as l', 'l.reference', '=', DB::raw("'commission_payment:' || boda_commission_payments.id || ':adjusted'"))
+            ->where('l.created_at', '>=', $from)->where('l.created_at', '<', $to)->orderBy('boda_commission_payments.id')->get(['boda_commission_payments.*']);
         $reversed = BodaCommissionPayment::query()->join('boda_rider_ledger as l', 'l.reference', '=', DB::raw("'commission_payment:' || boda_commission_payments.id || ':reversal'"))
             ->where('l.created_at', '>=', $from)->where('l.created_at', '<', $to)->orderBy('boda_commission_payments.id')->get(['boda_commission_payments.*']);
 
@@ -87,7 +90,8 @@ class BodaFeeReconciliation extends Command
                 'created_at' => $p->created_at->copy()->setTimezone('Africa/Nairobi')->format('Y-m-d H:i:s'),
             ])->values()->all();
             $openAlerts = (int) ($alerts[$brand] ?? 0);
-            $manualLines = $manual->where('brand', $brand)->map(fn (BodaCommissionPayment $p): array => self::creditLine($p) + ['by' => (string) ($p->manual ?? 'book')])->values()->all();
+            $manualLines = $manual->where('brand', $brand)->map(fn (BodaCommissionPayment $p): array => self::creditLine($p) + ['by' => (string) ($p->manual ?? 'book')])
+                ->concat($adjusted->where('brand', $brand)->map(fn (BodaCommissionPayment $p): array => self::creditLine($p) + ['by' => 'settle-payment --adjusted']))->values()->all();
             $reversedLines = $reversed->where('brand', $brand)->map(fn (BodaCommissionPayment $p): array => self::creditLine($p))->values()->all();
             $adoptedLines = $adopted->where('brand', $brand)->map(fn (object $a): array => array_intersect_key((array) json_decode((string) $a->data, true),
                 array_flip(['payment_id', 'trans_id', 'amount', 'rider_id'])))->values()->all();

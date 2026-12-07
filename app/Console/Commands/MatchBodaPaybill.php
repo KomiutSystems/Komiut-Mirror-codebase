@@ -36,6 +36,9 @@ class MatchBodaPaybill extends Command
                     .CommissionPolicy::kes((int) DB::table('boda_paybill_confirmations')->where('trans_id', strtoupper(trim((string) $this->argument('trans_id'))))->value('amount_cents'))
                     .' (as kept; another amount there: do not match), then pass --statement-checked.',
                 'prompt_receipt_unknown' => CommissionPayments::blockedMessage($payments->blocking()),
+                'adjusted' => 'adjusted: its prompt was credited for this TransID by settle-payment --adjusted; nothing more to do.',
+                'unmatched' => 'unmatched: kept as '.(DB::table('boda_paybill_confirmations')->where('trans_id', strtoupper(trim((string) $this->argument('trans_id'))))->value('reason') ?? '?')
+                    .'. A second payment by this rider on the statement (its prompt paid by another TransID): --as-new.',
                 default => $result,
             });
 
