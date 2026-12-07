@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
+use App\Models\Boda\BodaCommissionPayment;
+use App\Services\Boda\CommissionPayments;
 use App\Services\Boda\CommissionPolicy;
 use App\Services\Platform\PlatformEvent;
 use App\Services\Platform\PlatformNotifier;
@@ -15,8 +17,10 @@ use Illuminate\Support\Facades\Log;
 /**
  * Daily: per brand and shortcode, what fee payments were credited on the day
  * (count, KES), for support to tick against the M-Pesa statement, plus what is
- * still open (kept, unrouted, prompts without a final answer, alerts). Counts
- * and totals only: no TransIDs, phones, accounts or riders.
+ * still open (kept, unrouted, prompts without a final answer, alerts). Every
+ * credit support made by hand that day (book-paybill, match-paybill), and every
+ * reversal, line by line: TransID, amount, shortcode, rider id, statement time.
+ * Never a phone, name or account. No operator is recorded for artisan runs.
  */
 class BodaFeeReconciliation extends Command
 {
@@ -57,6 +61,10 @@ class BodaFeeReconciliation extends Command
             ->where(fn ($q) => $q->where('event', 'like', 'boda.payment.%')->orWhere('event', 'like', 'boda.paybill.%'))
             ->selectRaw('brand, count(*) as n')->groupBy('brand')->pluck('n', 'brand');
         $unknownUrl = (int) $kept->where('brand', '')->sum('n');
+        // By the day support made the credit: a booking is always older than 48h.
+        $manual = CommissionPayments::manualCredits()->where('completed_at', '>=', $from)->where('completed_at', '<', $to)->orderBy('id')->get();
+        $reversed = BodaCommissionPayment::query()->join('boda_rider_ledger as l', 'l.reference', '=', DB::raw("'commission_payment:' || boda_commission_payments.id || ':reversal'"))
+            ->where('l.created_at', '>=', $from)->where('l.created_at', '<', $to)->orderBy('boda_commission_payments.id')->get(['boda_commission_payments.*']);
 
         foreach (array_map('strval', array_keys((array) config('boda.commission_payments.brands', []))) as $brand) {
             $codes = $credited->where('brand', $brand)->mapWithKeys(fn (object $r): array => [(string) $r->code => [
@@ -66,18 +74,28 @@ class BodaFeeReconciliation extends Command
             $unrouted = (int) $kept->where('brand', $brand)->where('reason', 'unrouted')->sum('n');
             $open = $prompts->where('brand', $brand)->pluck('n', 'failure')->map(fn ($n): int => (int) $n)->all();
             $openAlerts = (int) ($alerts[$brand] ?? 0);
+            $manualLines = $manual->where('brand', $brand)->map(fn (BodaCommissionPayment $p): array => self::creditLine($p) + ['by' => (string) ($p->manual ?? 'book')])->values()->all();
+            $reversedLines = $reversed->where('brand', $brand)->map(fn (BodaCommissionPayment $p): array => self::creditLine($p))->values()->all();
             $data = ['date' => $date, 'credited' => $codes, 'kept' => $keptBy, 'unrouted' => $unrouted, 'kept_unknown_url' => $unknownUrl,
-                'open_prompts' => $open, 'open_alerts' => $openAlerts];
-            $pending = array_sum($keptBy) + $unrouted + $unknownUrl + array_sum($open) + $openAlerts;
+                'open_prompts' => $open, 'open_alerts' => $openAlerts, 'manual' => $manualLines, 'reversed' => $reversedLines];
+            $pending = array_sum($keptBy) + $unrouted + $unknownUrl + array_sum($open) + $openAlerts + count($manualLines);
 
             $lines = $codes === [] ? 'nothing credited' : implode('; ', array_map(
                 fn (string $c, array $v): string => "{$c}: {$v['count']} = KES {$v['kes']}".($v['without_receipt'] > 0 ? " ({$v['without_receipt']} without receipt)" : ''),
                 array_keys($codes), $codes));
-            $summary = "{$brand} {$date}: {$lines}. Open: kept ".array_sum($keptBy).", unrouted {$unrouted}, unknown URL {$unknownUrl}, prompts "
-                .array_sum($open).", alerts {$openAlerts}. Tick against the M-Pesa statement.";
+            // The summary is cut at 300 chars: every line is in data (manual, reversed) and printed here.
+            $summary = "{$brand} {$date}: {$lines}.".($manualLines === [] && $reversedLines === [] ? ''
+                : ' Credited by support '.count($manualLines).', reversed '.count($reversedLines).' (each listed; one wrong on the statement: boda:reverse-fee-credit).')
+                .' Open: kept '.array_sum($keptBy).", unrouted {$unrouted}, unknown URL {$unknownUrl}, prompts ".array_sum($open).", alerts {$openAlerts}. Tick against the M-Pesa statement.";
 
             Log::info('boda fee reconciliation', ['brand' => $brand] + $data);
             $this->line($summary);
+            foreach ($manualLines as $l) {
+                $this->line("  by support: {$l['trans_id']} KES {$l['kes']} on {$l['short_code']} rider {$l['rider_id']} paid {$l['paid_at']} ({$l['by']}, payment {$l['payment_id']})");
+            }
+            foreach ($reversedLines as $l) {
+                $this->line("  reversed: {$l['trans_id']} KES {$l['kes']} rider {$l['rider_id']} (payment {$l['payment_id']})");
+            }
             try {
                 $notifier->dispatch(new PlatformEvent(
                     event: 'boda.fee_reconciliation',
@@ -97,5 +115,13 @@ class BodaFeeReconciliation extends Command
         }
 
         return self::SUCCESS;
+    }
+
+    /** @return array{payment_id: int, trans_id: string, kes: float, short_code: string, rider_id: int, paid_at: ?string} */
+    private static function creditLine(BodaCommissionPayment $p): array
+    {
+        return ['payment_id' => (int) $p->id, 'trans_id' => (string) ($p->mpesa_receipt ?? 'no receipt'), 'kes' => CommissionPolicy::kes((int) $p->amount_cents),
+            'short_code' => (string) $p->short_code, 'rider_id' => (int) $p->rider_id,
+            'paid_at' => $p->paid_at?->copy()->setTimezone('Africa/Nairobi')->format('Y-m-d H:i:s')];
     }
 }

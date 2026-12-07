@@ -19,7 +19,7 @@ class CloseBodaPullGap extends Command
         {--checked-to= : end of the window checked on the statement (the alert\'s, ISO 8601)}
         {--checked-from= : start of the window checked (the alert\'s); default the gap\'s start}';
 
-    protected $description = 'Close (or narrow) a boda Pull gap once its window was checked on the statement (boda:book-paybill for what was missing)';
+    protected $description = 'Close (or narrow) a boda Pull gap once its window was checked on the statement (BR: boda:book-paybill, KP: boda:settle-payment)';
 
     public function handle(PaybillPull $pull): int
     {

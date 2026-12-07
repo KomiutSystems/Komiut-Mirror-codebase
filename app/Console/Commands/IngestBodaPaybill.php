@@ -13,8 +13,9 @@ use Illuminate\Support\Facades\DB;
  * what Safaricom vouches for: found by Daraja Pull (last 48h), or --from-log, the
  * body our own C2B URL kept in mpesa_logs. Then the live path: kept, routed,
  * credited at most once. A row kept without a time is asked for again.
- * --short-code asks one shortcode only (e.g. an earlier one). Not found, or
- * Pull not answering: boda:book-paybill, statement checked (never gated on Pull).
+ * --short-code asks one shortcode only (e.g. an earlier one). Not found: a
+ * BR<id> payment past Pull's 48h, boda:book-paybill; a KP<id> one, its prompt
+ * (boda:settle-payment).
  */
 class IngestBodaPaybill extends Command
 {
@@ -59,7 +60,7 @@ class IngestBodaPaybill extends Command
         }
         $this->line("{$transId}: {$outcome}");
         if (in_array($outcome, ['not_found_in_pull', 'pull_blind', 'no_answer'], true)) {
-            $this->line('Pull did not supply it: if the statement shows it, boda:book-paybill ... --statement-checked.');
+            $this->line('Pull did not supply it. A BR<id> payment on the statement: boda:book-paybill once Pull can no longer return it (48h); a KP<id> one: boda:settle-payment <id>.');
         }
 
         return in_array($outcome, ['settled', 'duplicate', 'unmatched', 'wrong_shortcode', 'kept'], true) ? self::SUCCESS : self::FAILURE;

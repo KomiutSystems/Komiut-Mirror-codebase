@@ -81,6 +81,7 @@ return [
         'unclaimed_minutes' => 15,
         // Fixed root for the callback URLs sent to Safaricom; never the request's own host.
         'callback_root' => env('BODA_CALLBACK_ROOT', env('APP_URL')),
+        // Komiut only: 2safiri never collects the fee.
         'brands' => [
             'komiut' => [
                 'short_code' => env('KOMIUT_BODA_MPESA_SHORT_CODE'),
@@ -97,22 +98,6 @@ return [
                 'c2b_secret' => env('KOMIUT_BODA_C2B_SECRET'),
                 // Comma-separated earlier C2B secrets: confirmations Safaricom still posts to the old URL route normally.
                 'previous_c2b_secrets' => env('KOMIUT_BODA_C2B_SECRETS_PREVIOUS'),
-            ],
-            'safiri' => [
-                'short_code' => env('SAFIRI_BODA_MPESA_SHORT_CODE'),
-                'consumer_key' => env('SAFIRI_BODA_MPESA_CONSUMER_KEY'),
-                'consumer_secret' => env('SAFIRI_BODA_MPESA_CONSUMER_SECRET'),
-                'pass_key' => env('SAFIRI_BODA_MPESA_PASS_KEY'),
-                // Paybill riders pay to by hand (account BR<rider id>); defaults to short_code.
-                'paybill_short_code' => env('SAFIRI_BODA_MPESA_PAYBILL'),
-                // Comma-separated shortcodes this brand took Paybill payments on before; still credited.
-                'previous_paybill_short_codes' => env('SAFIRI_BODA_MPESA_PAYBILL_PREVIOUS'),
-                // Earlier prompt shortcodes as "code:passkey,..." (same Daraja app): prompts sent on them stay verifiable.
-                'previous_short_codes' => env('SAFIRI_BODA_MPESA_PREVIOUS_SHORT_CODES'),
-                // In the C2B confirmation URL registered with Safaricom. Unset: Paybill is off.
-                'c2b_secret' => env('SAFIRI_BODA_C2B_SECRET'),
-                // Comma-separated earlier C2B secrets: confirmations Safaricom still posts to the old URL route normally.
-                'previous_c2b_secrets' => env('SAFIRI_BODA_C2B_SECRETS_PREVIOUS'),
             ],
         ],
     ],

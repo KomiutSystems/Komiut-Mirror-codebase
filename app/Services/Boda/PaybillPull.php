@@ -155,8 +155,6 @@ final class PaybillPull
             }
             // Still blind (a window holding nothing proves nothing): never counted pulled, so pulled_to stays before the blind spell.
             $counted = $complete && ! self::blind($brand, $code);
-            // Safaricom's copy of a TransID support booked by hand: compared (and alerted if it differs), never recorded again.
-            $this->checkBookings($code, $this->payments($rows, false));
             if ($rows === []) {
                 if ($counted) {
                     $out['clean'][] = $code;
@@ -224,7 +222,6 @@ final class PaybillPull
         $edge = now()->subHours(self::MAX_HOURS - 1);
         $trailing = now()->subHours(min(max(1, $hours), self::MAX_HOURS));
         foreach ($brands ?? $this->allBrands() as $brand) {
-            $this->alertShared($brand);
             $configured = $this->codes($brand);
             $this->noteConfigured($brand, $configured);
             $state = $this->state($brand);
@@ -543,28 +540,6 @@ final class PaybillPull
         ];
     }
 
-    /**
-     * Pull's rows (any account) for TransIDs support booked by hand: each is
-     * compared with the booking. A live C2B is compared as it is kept.
-     *
-     * @param  array<string, array<string, mixed>>  $payments
-     */
-    private function checkBookings(string $code, array $payments): void
-    {
-        if ($payments === []) {
-            return;
-        }
-        $booked = DB::table('boda_paybill_confirmations')->whereIn('trans_id', array_map('strval', array_keys($payments)))
-            ->whereRaw("payload->>'Source' = 'support'")->get();
-        foreach ($booked as $k) {
-            try {
-                $this->payments->checkBooked($k, self::fields($code, (string) $k->trans_id, $payments[(string) $k->trans_id], null));
-            } catch (\Throwable $e) {
-                Log::error('boda paybill pull: comparing a support booking failed', ['trans_id' => $k->trans_id, 'exception' => $e::class]);
-            }
-        }
-    }
-
     /** @param  array<string, mixed>  $row */
     private function record(string $brand, string $code, string $transId, array $row, ?bool $utc): string
     {
@@ -612,7 +587,7 @@ final class PaybillPull
             class: 'alert',
             title: 'Boda fee payments may be missing',
             summary: "{$brand} shortcode {$code} was never fully pulled from {$from->toIso8601String()} to {$to->toIso8601String()}, and Pull keeps only "
-                .self::MAX_HOURS.'h. Check the statement for BR/KP payments in that window we do not hold and record each with boda:book-paybill, then boda:close-pull-gap '
+                .self::MAX_HOURS.'h. Check the statement for payments in that window we do not hold: BR<id> with boda:book-paybill, KP<id> with boda:settle-payment <id>; then boda:close-pull-gap '
                 ."{$brand} {$code} --checked-from={$from->toIso8601String()} --checked-to={$to->toIso8601String()} (the window you checked).",
             brand: $brand,
             subject: ['type' => 'boda_paybill', 'id' => 'pull_gap'],
@@ -680,10 +655,10 @@ final class PaybillPull
         }
         $on = fn ($q) => $q->whereRaw("ltrim(coalesce(short_code, ''), '0') = ?", [self::norm($code)])->whereBetween('paid_at', [$lo, $hi]);
 
-        // A support booking Safaricom never confirmed is support's claim, not its record (maybe typed wrong): never makes a code blind.
+        // A support booking is always older than this window (book-paybill takes only what Pull can no longer return).
         return array_values(array_unique(array_map(fn ($id): string => strtoupper(trim((string) $id)), [
-            ...$on(DB::table('boda_paybill_confirmations'))->whereNotIn('trans_id', CommissionPayments::bookingOnlyIds())->pluck('trans_id')->all(),
-            ...$on(DB::table('boda_commission_payments'))->whereNotNull('mpesa_receipt')->whereNotIn('mpesa_receipt', CommissionPayments::bookingOnlyIds())->pluck('mpesa_receipt')->all(),
+            ...$on(DB::table('boda_paybill_confirmations'))->pluck('trans_id')->all(),
+            ...$on(DB::table('boda_commission_payments'))->whereNotNull('mpesa_receipt')->pluck('mpesa_receipt')->all(),
         ])));
     }
 
@@ -704,35 +679,12 @@ final class PaybillPull
             class: 'alert',
             title: 'Boda fee shortcode not registered for Pull',
             summary: "Pull answers without payments we hold for {$brand} shortcode {$code}, so a lost confirmation there would not be found. "
-                .'Run boda:pull-paybill --register. The daily fee reconciliation is the check meanwhile: a statement payment we lack, boda:book-paybill.',
+                .'Run boda:pull-paybill --register. The daily fee reconciliation is the check meanwhile: a BR<id> statement payment we lack, past 48h, boda:book-paybill.',
             brand: $brand,
             subject: ['type' => 'boda_paybill', 'id' => 'pull_blind'],
             data: ['short_code' => $code],
             dedupeKey: "boda.paybill.pull_blind:{$brand}:{$code}",
             windowMinutes: 1440,
-        ));
-    }
-
-    /** A shortcode listed for two brands: neither collects on it (gateOn) until config is fixed. */
-    private function alertShared(string $brand): void
-    {
-        $shared = CommissionPayments::sharedShortCodes($brand);
-        if ($shared === []) {
-            return;
-        }
-        Log::error('boda paybill: shortcode configured for more than one brand', ['brand' => $brand, 'short_codes' => $shared]);
-        $this->alert(new PlatformEvent(
-            event: 'boda.paybill.shared_short_code',
-            severity: 'critical',
-            class: 'alert',
-            title: 'Boda fee shortcode configured for two brands',
-            summary: "{$brand} lists shortcode(s) ".implode(', ', $shared).' that another brand lists too. Safaricom keeps one confirmation URL per shortcode, '
-                .'so fee collection is off for both until config is fixed. Payments already kept under the other brand: boda:match-paybill.',
-            brand: $brand,
-            subject: ['type' => 'boda_paybill', 'id' => 'shared_short_code'],
-            data: ['short_codes' => $shared],
-            dedupeKey: "boda.paybill.shared_short_code:{$brand}",
-            windowMinutes: 60,
         ));
     }
 

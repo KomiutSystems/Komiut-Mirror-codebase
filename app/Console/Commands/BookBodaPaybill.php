@@ -10,21 +10,19 @@ use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
 
 /**
- * Support: a fee payment on the statement we do not hold. Never gated on Pull:
- * refused when Safaricom's own copy is kept (row or body) or it is credited, or,
- * credited as new, when the rider has a payment of that amount within the hour.
- * Kept as reason "manual" with what support read, then matched like
- * boda:match-paybill: credited at most once per TransID, a KP payment on its prompt.
+ * Support: a hand (BR<rider id>) fee payment on the statement that Safaricom can
+ * no longer deliver: paid over Pull's 48h ago, with no copy or trace of it held.
+ * A KP<id> (prompt) payment is never booked. Kept as reason "manual", credited
+ * once, marked manual (daily reconciliation; boda:reverse-fee-credit).
  */
 class BookBodaPaybill extends Command
 {
-    protected $signature = 'boda:book-paybill {brand} {trans_id : the M-Pesa code} {amount : KES} {short_code} {account : as typed, e.g. BR12 or KP34}
+    protected $signature = 'boda:book-paybill {brand} {trans_id : the M-Pesa code} {amount : KES} {short_code} {account : as typed, e.g. BR12}
         {paid_at : when, Nairobi time (Y-m-d H:i:s)}
         {--rider= : boda rider id, if the account does not name one}
-        {--as-new : book it as a new Paybill payment, never onto a prompt (as match-paybill --as-new)}
         {--statement-checked : required: the transaction is on the M-Pesa statement as given}';
 
-    protected $description = 'Record and credit one boda fee payment found on the statement that we do not hold';
+    protected $description = 'Record and credit one boda fee Paybill payment found on the statement that Safaricom can no longer deliver';
 
     public function handle(CommissionPayments $payments): int
     {
@@ -54,14 +52,18 @@ class BookBodaPaybill extends Command
             return self::FAILURE;
         }
         $result = $payments->bookPaybill($brand, (string) $this->argument('trans_id'), is_numeric($amount) ? (float) $amount : 0.0,
-            (string) $this->argument('short_code'), (string) $this->argument('account'), $paidAt, $rider, (bool) $this->option('as-new'));
+            (string) $this->argument('short_code'), (string) $this->argument('account'), $paidAt, $rider);
         if (is_string($result)) {
             $this->error(match ($result) {
+                'prompt_account' => 'prompt_account: a KP<id> payment is its prompt\'s, never booked. boda:settle-payment <id> asks M-Pesa; kept, boda:match-paybill; '
+                    .'within 48h, boda:ingest-paybill; not on the statement, boda:settle-payment <id> --unpaid --statement-checked.',
+                'within_pull' => 'within_pull: Pull may still deliver it. boda:ingest-paybill now, or book from '
+                    .CommissionPayments::bookableFrom($paidAt)->setTimezone('Africa/Nairobi')->format('Y-m-d H:i:s').' Nairobi.',
                 'already_kept' => 'already_kept: Safaricom\'s copy is held, use boda:match-paybill.',
-                'prompt_receipt_unknown' => CommissionPayments::blockedMessage($payments->blocking()),
-                'in_log' => 'in_log: its body is kept, use boda:ingest-paybill --from-log.',
-                'possible_duplicate' => 'possible_duplicate: payment(s) '.implode(', ', $payments->duplicates()).' of that rider, same amount, within an hour, '
-                    .'may be this transaction typed wrong. Check the statement: both there, retry with --as-new.',
+                'in_log' => 'in_log: Safaricom delivered it (mpesa_logs): boda:ingest-paybill --from-log, then boda:match-paybill.',
+                'refused_callback' => 'refused_callback: Safaricom posted it and the address check refused it (refused_callbacks '
+                    .implode(', ', $payments->refusedCallbackIds()).'): payments:replay-refused once the sender is confirmed.',
+                'already_paid' => 'already_paid: a fee payment holds that TransID.',
                 default => $result,
             });
 

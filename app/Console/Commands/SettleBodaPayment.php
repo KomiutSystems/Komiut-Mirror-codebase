@@ -26,7 +26,7 @@ class SettleBodaPayment extends Command
             }
             $closed = $payments->closeUnpaid((int) $this->argument('id'));
             if (is_string($closed)) {
-                $this->error($closed === 'holds_receipt' ? 'holds_receipt: it names its transaction; check that on the statement (boda:book-paybill).' : $closed);
+                $this->error($closed === 'holds_receipt' ? 'holds_receipt: it names its transaction; check that on the statement and ask M-Pesa again (boda:settle-payment <id>).' : $closed);
 
                 return self::FAILURE;
             }
@@ -36,7 +36,7 @@ class SettleBodaPayment extends Command
         }
         $result = $payments->settleByQuery((int) $this->argument('id'));
         if (is_string($result)) {
-            $this->error($result === 'no_checkout' ? 'no_checkout: M-Pesa never gave this prompt a checkout. The hourly Pull finds it if paid; else find its KP payment on the statement: boda:ingest-paybill <brand> <TransID> --short-code=<its shortcode> within 48h, then boda:match-paybill <TransID> <rider>; older: boda:book-paybill; not there: --unpaid --statement-checked.' : $result);
+            $this->error($result === 'no_checkout' ? 'no_checkout: M-Pesa never gave this prompt a checkout. The hourly Pull finds it if paid; else find its KP payment on the statement: boda:ingest-paybill <brand> <TransID> --short-code=<its shortcode> within 48h, then boda:match-paybill <TransID> <rider>; not there: --unpaid --statement-checked.' : $result);
 
             return self::FAILURE;
         }
