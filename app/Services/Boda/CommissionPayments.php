@@ -677,7 +677,7 @@ final class CommissionPayments
         $healthy = self::pullCovered($pull, $brand) && $pull->blind_at === null && $pull->pulled_to !== null
             && Carbon::parse((string) $pull->pulled_to, 'UTC')->gte(now()->subHours(PaybillPull::STALE_HOURS));
         if ($paidAt->gt(now()->subHours(PaybillPull::MAX_HOURS)) && $healthy && ! $unpullable
-            && app(PaybillPull::class)->records($brand, $shortCode, $account) && ! PaybillPull::missed($transId, $shortCode, $paidAt)) {
+            && app(PaybillPull::class)->records($brand, $shortCode, $account) && ! PaybillPull::missed($brand, $transId, $shortCode, $paidAt)) {
             return 'within_pull';
         }
         if (DB::table('boda_paybill_confirmations')->where('trans_id', $transId)->exists()) {
@@ -1250,14 +1250,15 @@ final class CommissionPayments
         if (in_array($code, self::FINAL_QUERY_CODES, true)) {
             BodaCommissionPayment::whereKey($payment->id)->update(['answered_at' => now()]);
         }
-        if (is_array($answer) && $code === '' && isset($answer['errorCode'])) {
+        // 400.*: the request itself refused (passkey, shortcode, checkout); not a rate limit or an expired token.
+        if (is_array($answer) && $code === '' && str_starts_with(trim((string) ($answer['errorCode'] ?? '')), '400.')) {
             $this->alertQueryRefused($payment, (string) $answer['errorCode']);
         }
 
         return $code;
     }
 
-    /** stkQuery refused outright (4xx errorCode: passkey, keys, shortcode): config, not "still processing". Hourly per code. */
+    /** stkQuery refused outright (400.* errorCode: passkey, shortcode): config, not "still processing". Hourly per code. */
     private function alertQueryRefused(BodaCommissionPayment $payment, string $errorCode): void
     {
         $brand = (string) $payment->brand;

@@ -67,6 +67,9 @@ final class CommissionPaymentsTest extends QueueTestCase
     /** @var array<string, string> checkout => shortcode it was pushed on */
     private array $pushedOn = [];
 
+    /** @var array{0: array<string, string>, 1: int}|null an errorCode body stkQuery answers instead, with its status */
+    private ?array $queryError = null;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -97,6 +100,9 @@ final class CommissionPaymentsTest extends QueueTestCase
             },
             '*stkpushquery/v1/query*' => function (Request $req) {
                 $this->queries++;
+                if ($this->queryError !== null) {
+                    return Http::response($this->queryError[0], $this->queryError[1]);
+                }
                 if ($this->queryCredentials !== null) {
                     // Daraja answers only on the shortcode the checkout was pushed on, signed with its passkey.
                     $on = $this->pushedOn[(string) $req['CheckoutRequestID']] ?? '';
@@ -2823,6 +2829,15 @@ final class CommissionPaymentsTest extends QueueTestCase
         $this->queryCredentials = ['4123456' => 'not-the-passkey'];
         $p = BodaCommissionPayment::findOrFail($this->pay($rider, 60)->assertStatus(202)->json('payment.id'));
         $logs = $this->captureLogs();
+        // A rate limit or an expired token is transient: no alert.
+        foreach ([[['errorCode' => '500.003.02', 'errorMessage' => 'Spike arrest violation'], 429], [['errorCode' => '404.001.03', 'errorMessage' => 'Invalid Access Token'], 401]] as $err) {
+            $this->queryError = $err;
+            $this->travel(3)->minutes();
+            $this->artisan('boda:settle-commission-payments')->assertSuccessful();
+        }
+        $this->assertGreaterThan(0, $this->queries);
+        $this->assertFalse(PlatformAlert::where('event', 'boda.payment.query_refused')->exists());
+        $this->queryError = null;
         $this->travel(3)->minutes();
         $this->artisan('boda:settle-commission-payments')->assertSuccessful();
         $this->travel(5)->minutes();

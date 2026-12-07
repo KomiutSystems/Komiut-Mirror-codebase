@@ -59,7 +59,7 @@ class IngestBodaPaybill extends Command
             $outcome = $r['outcomes'][$transId] ?? ($r['unanswered'] !== [] ? 'no_answer' : ($r['blind'] !== [] ? 'pull_blind' : 'not_found_in_pull'));
             if (! isset($r['outcomes'][$transId])) {
                 // Pull answered on these codes without it: book-paybill may now take it from the statement.
-                PaybillPull::noteMissed($transId, array_values(array_diff($codes, $r['unanswered'])), $from, now());
+                PaybillPull::noteMissed($brand, $transId, array_values(array_diff($codes, $r['unanswered'])), $from, now());
             }
         }
         $this->line("{$transId}: {$outcome}");

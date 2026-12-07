@@ -11,7 +11,6 @@ use App\Services\Platform\PlatformEvent;
 use App\Services\Platform\PlatformNotifier;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -354,24 +353,29 @@ final class PaybillPull
     /**
      * Support asked Pull for this TransID (ingest-paybill) and Pull answered on
      * $codes over [from, to] without it: book-paybill may take it from the statement.
+     * Kept in mpesa_logs (shared by every host), not the cache.
      *
      * @param  list<string>  $codes
      */
-    public static function noteMissed(string $transId, array $codes, Carbon $from, Carbon $to): void
+    public static function noteMissed(string $brand, string $transId, array $codes, Carbon $from, Carbon $to): void
     {
         $to = $to->copy()->min(now()->subMinutes(self::LAG_MINUTES));
         if ($codes !== [] && $from->lt($to)) {
-            Cache::put('boda:pull-missed:'.strtoupper(trim($transId)), ['codes' => array_values(array_map(self::norm(...), $codes)),
-                'from' => $from->getTimestamp(), 'to' => $to->getTimestamp()], now()->addHours(self::MAX_HOURS));
+            MpesaLog::create(['trans_id' => strtoupper(trim($transId)), 'ip_address' => 'boda-pull-missed:'.$brand,
+                'log' => json_encode(['codes' => array_values(array_map(self::norm(...), $codes)), 'from' => $from->getTimestamp(), 'to' => $to->getTimestamp()])]);
         }
     }
 
-    public static function missed(string $transId, string $code, Carbon $paidAt): bool
+    public static function missed(string $brand, string $transId, string $code, Carbon $paidAt): bool
     {
-        $m = Cache::get('boda:pull-missed:'.strtoupper(trim($transId)));
+        return DB::table('mpesa_logs')->where('trans_id', strtoupper(trim($transId)))->where('ip_address', 'boda-pull-missed:'.$brand)
+            ->where('created_at', '>=', now()->subHours(self::MAX_HOURS))->pluck('log')
+            ->contains(function ($log) use ($code, $paidAt): bool {
+                $m = json_decode((string) $log, true);
 
-        return is_array($m) && in_array(self::norm($code), (array) ($m['codes'] ?? []), true)
-            && $paidAt->getTimestamp() >= (int) ($m['from'] ?? PHP_INT_MAX) && $paidAt->getTimestamp() <= (int) ($m['to'] ?? 0);
+                return is_array($m) && in_array(self::norm($code), (array) ($m['codes'] ?? []), true)
+                    && $paidAt->getTimestamp() >= (int) ($m['from'] ?? PHP_INT_MAX) && $paidAt->getTimestamp() <= (int) ($m['to'] ?? 0);
+            });
     }
 
     /**
