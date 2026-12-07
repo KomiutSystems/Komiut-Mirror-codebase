@@ -6,21 +6,23 @@ use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 
-/** Paybill payments to a boda shortcode whose account matched no rider: kept for support to match. */
+/**
+ * Every C2B confirmation to a boda fee shortcode, kept before it is routed: one
+ * row per TransID. payment_id is the one payment it settles; reason says why
+ * support must look at it instead.
+ */
 return new class extends Migration
 {
     public function up(): void
     {
-        if (Schema::hasTable('boda_paybill_unmatched')) {
+        if (Schema::hasTable('boda_paybill_confirmations')) {
             return;
         }
 
-        Schema::create('boda_paybill_unmatched', function (Blueprint $table): void {
+        Schema::create('boda_paybill_confirmations', function (Blueprint $table): void {
             $table->id();
             // '' when it came on a URL no brand's secret matches.
             $table->string('brand', 32);
-            // no_rider, prompt_mismatch, unknown_url
-            $table->string('reason', 24)->nullable();
             $table->string('trans_id', 32)->unique();
             $table->string('account', 64)->nullable();
             $table->bigInteger('amount_cents');
@@ -28,8 +30,9 @@ return new class extends Migration
             $table->string('short_code', 16)->nullable();
             $table->timestamp('paid_at')->nullable();
             $table->json('payload');
-            // Set when support attaches it to a rider (boda:match-paybill).
-            $table->unsignedBigInteger('payment_id')->nullable();
+            $table->foreignId('payment_id')->nullable()->constrained('boda_commission_payments');
+            // no_rider, prompt_mismatch, second_payment, unknown_url, wrong_shortcode
+            $table->string('reason', 24)->nullable();
             $table->timestamps();
             $table->index(['brand', 'created_at']);
         });
@@ -37,6 +40,6 @@ return new class extends Migration
 
     public function down(): void
     {
-        Schema::dropIfExists('boda_paybill_unmatched');
+        Schema::dropIfExists('boda_paybill_confirmations');
     }
 };

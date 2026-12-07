@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Http\Middleware\CallbackSourceAllowlist;
-use App\Models\Boda\BodaCommissionPayment;
 use App\Models\InvoicePayment;
 use App\Models\Mpesa;
 use App\Models\RefusedCallback;
@@ -152,7 +151,11 @@ class ReplayRefusedCallbacks extends Command
         if (preg_match('#/boda/commission/c2b/[^/]+/confirmation$#', $path)) {
             $ref = strtoupper($ref);
 
-            return BodaCommissionPayment::where('mpesa_receipt', $ref)->exists() || DB::table('boda_paybill_unmatched')->where('trans_id', $ref)->exists()
+            // Recorded: credited to its payment, or kept for support with a reason.
+            $kept = DB::table('boda_paybill_confirmations as c')->leftJoin('boda_commission_payments as p', 'p.id', '=', 'c.payment_id')
+                ->where('c.trans_id', $ref)->where(fn ($q) => $q->whereNotNull('p.ledger_id')->orWhereNotNull('c.reason'))->exists();
+
+            return $kept
                 ? [true, "boda fee payment {$ref} recorded"]
                 : [false, "answered {$status} but boda fee payment {$ref} was not recorded -- see the receiver's log"];
         }

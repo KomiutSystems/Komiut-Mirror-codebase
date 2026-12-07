@@ -34,7 +34,7 @@ class BodaCommissionC2bController extends Controller
             // a rotated secret or stale registration. Kept, so the payment is never lost.
             Log::error('boda paybill: confirmation on an unknown URL, kept for support', ['ip' => $request->ip()]);
             try {
-                $this->payments->keepUnmatched('', (array) $request->all(), 'unknown_url');
+                $this->payments->keep('', (array) $request->all(), 'unknown_url');
                 app(PlatformNotifier::class)->dispatch(new PlatformEvent(
                     event: 'boda.paybill.unknown_url',
                     severity: 'critical',
