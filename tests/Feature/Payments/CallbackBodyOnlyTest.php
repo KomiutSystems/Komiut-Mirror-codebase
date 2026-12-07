@@ -287,6 +287,14 @@ final class CallbackBodyOnlyTest extends QueueTestCase
     }
 
     #[Test]
+    public function an_empty_ncba_soap_post_is_a_fail_not_a_500(): void
+    {
+        $this->withServerVariables(['REMOTE_ADDR' => '196.28.11.2'])
+            ->call('POST', '/api/mpesa/confirmation_new', [], [], [], ['CONTENT_TYPE' => 'text/xml'], '')
+            ->assertOk()->assertSee('FAIL');
+    }
+
+    #[Test]
     public function the_body_reader_never_sees_the_query(): void
     {
         $json = Request::create('/x?TransAmount=9&TransID=Q', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], '{"TransID":"A"}');
