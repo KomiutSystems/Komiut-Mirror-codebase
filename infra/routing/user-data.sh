@@ -80,6 +80,9 @@ if ! command -v osmium >/dev/null || [[ $(osmium --version | head -n1) != 'osmiu
     tar -xzf "$work/osmium.tar.gz" -C "$work"
     tar -xzf "$work/libosmium.tar.gz" -C "$work"
     tar -xzf "$work/protozero.tar.gz" -C "$work"
+    # AL2023's Boost 1.75 ships no BoostConfig.cmake; CMake's FindBoost module finds it.
+    sed -i 's/^find_package(Boost CONFIG 1\.55\.0 /find_package(Boost 1.55.0 /' "$work/osmium-tool-1.19.0/CMakeLists.txt"
+    grep -q '^find_package(Boost 1\.55\.0 REQUIRED COMPONENTS program_options)' "$work/osmium-tool-1.19.0/CMakeLists.txt"
     cmake -S "$work/osmium-tool-1.19.0" -B "$work/build" \
         -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
         -DOSMIUM_INCLUDE_DIR="$work/libosmium-2.23.1/include" \
