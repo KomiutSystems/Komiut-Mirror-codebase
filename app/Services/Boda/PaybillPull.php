@@ -30,8 +30,8 @@ use Illuminate\Support\Facades\Log;
  * next run starts there (at most 48h back), so an outage is pulled once it ends.
  * A code is pulled only once registered for Pull under the app's current keys
  * (else it answers "no records", never proof), and still 48h after it was last
- * seen in config. An empty answer for a window we hold payments in is blind:
- * the mark holds (stale, then a gap) until Pull returns rows on that code.
+ * seen in config. An answer missing a payment we hold in the window is blind:
+ * the mark holds (stale, then a gap) until Pull returns all of them.
  */
 final class PaybillPull
 {
@@ -136,25 +136,32 @@ final class PaybillPull
         }
 
         foreach ($byCode as [$code, $rows]) {
+            // Complete only if every payment we hold on the code in the window came back (before any filter):
+            // "no records" or a partial answer over held money means Pull no longer sees the code.
+            $returned = array_flip(array_map(fn ($r): string => strtoupper(trim((string) (array_change_key_case((array) $r, CASE_LOWER)['transactionid'] ?? ''))), $rows));
+            $complete = array_diff_key(array_flip($this->heldIds($brand, $code, $starts[$code] ?? $from, $to)), $returned) === [];
+            if (! $complete) {
+                $this->markBlind($brand, $code);
+                $out['blind'][] = $code;
+                $out['ok'] = false;
+            } elseif ($only === null) {
+                // Support's one-off ask may cover a narrower window: only the scheduled pull clears the mark.
+                DB::table('boda_pull_shortcodes')->where('brand', $brand)->whereNotNull('blind_at')
+                    ->whereRaw("ltrim(short_code, '0') = ?", [self::norm($code)])->update(['blind_at' => null, 'updated_at' => now()]);
+            }
             if ($rows === []) {
-                // "No records" (1000 empty, 1001, the 500 body) is a quiet window only if we hold nothing in it.
-                if ($this->heldIn($brand, $code, $starts[$code] ?? $from, $to)) {
-                    $this->markBlind($brand, $code);
-                    $out['blind'][] = $code;
-                    $out['ok'] = false;
-                } else {
+                if ($complete) {
                     $out['clean'][] = $code;
                 }
 
                 continue;
             }
-            // Rows on the code: Pull sees it.
-            DB::table('boda_pull_shortcodes')->where('brand', $brand)->whereNotNull('blind_at')
-                ->whereRaw("ltrim(short_code, '0') = ?", [self::norm($code)])->update(['blind_at' => null, 'updated_at' => now()]);
             $payments = $this->payments($rows, ! $this->allAccounts($brand, $code));
             $out['pulled'] += count($payments);
             if ($payments === []) {
-                $out['clean'][] = $code;
+                if ($complete) {
+                    $out['clean'][] = $code;
+                }
 
                 continue;
             }
@@ -179,7 +186,7 @@ final class PaybillPull
                 $out['outcomes'][$transId] = $this->record($brand, $code, $transId, $row, $utc);
                 $clean = $clean && $out['outcomes'][$transId] !== 'failed';
             }
-            if ($clean) {
+            if ($clean && $complete) {
                 $out['clean'][] = $code;
             }
         }
@@ -343,7 +350,7 @@ final class PaybillPull
             || CommissionPayments::paymentIdFromAccount($account) !== null;
     }
 
-    /** Whether the code's last empty Pull answer covered payments we hold (cleared once Pull returns rows on it). */
+    /** Whether the code's last Pull answer left out payments we hold (cleared once one returns them all). */
     public static function blind(string $brand, string $code): bool
     {
         return DB::table('boda_pull_shortcodes')->where('brand', $brand)->whereNotNull('blind_at')
@@ -380,11 +387,18 @@ final class PaybillPull
 
     /**
      * Every account on the brand's Paybill once our URL was registered on it (even
-     * under an earlier root or secret): Safaricom delivers them all to us anyway.
-     * A prompt shortcode never C2B-registered here may be shared: BR/KP only.
+     * under an earlier root or secret), and on an earlier Paybill still listed:
+     * Safaricom delivered them all to us. A prompt shortcode never C2B-registered
+     * here may be shared: BR/KP only.
      */
     private function allAccounts(string $brand, string $code): bool
     {
+        // An earlier Paybill listed as such delivered every account to our URL while it was registered.
+        $previous = config("boda.commission_payments.brands.{$brand}.previous_paybill_short_codes");
+        $previous = array_map(fn ($c): string => ltrim(trim((string) $c), '0'), is_array($previous) ? $previous : explode(',', (string) $previous));
+        if (self::norm($code) !== '' && in_array(self::norm($code), $previous, true)) {
+            return true;
+        }
         $paybill = ltrim((string) $this->payments->paybillShortCode($brand), '0');
         if ($paybill === '' || ltrim($code, '0') !== $paybill) {
             return false;
@@ -613,35 +627,42 @@ final class PaybillPull
     }
 
     /**
-     * Whether we hold a payment on the code paid inside the window Pull can answer
-     * for (from its registration, up to the lag): a confirmation, or a receipt.
+     * TransIDs we hold on the code paid inside the window Pull must answer for
+     * (from its registration, clear of the 48h edge and the lag, minus clock
+     * slack at both ends): kept confirmations and payment receipts.
+     *
+     * @return list<string>
      */
-    private function heldIn(string $brand, string $code, Carbon $from, Carbon $to): bool
+    private function heldIds(string $brand, string $code, Carbon $from, Carbon $to): array
     {
         $registered = $this->state($brand)->get(self::norm($code))?->registered_at;
-        $lo = $registered === null ? $from : $from->copy()->max(Carbon::parse((string) $registered, 'UTC'));
-        $hi = $to->copy()->min(now()->subMinutes(self::LAG_MINUTES));
+        $slack = PullTransactionImporter::MAX_CLOCK_DRIFT;
+        $lo = $from->copy()->max(now()->subHours(self::MAX_HOURS - 1));
+        $lo = ($registered === null ? $lo : $lo->max(Carbon::parse((string) $registered, 'UTC')))->addSeconds($slack);
+        $hi = $to->copy()->min(now()->subMinutes(self::LAG_MINUTES))->subSeconds($slack);
         if ($lo->gt($hi)) {
-            return false;
+            return [];
         }
         $on = fn ($q) => $q->whereRaw("ltrim(coalesce(short_code, ''), '0') = ?", [self::norm($code)])->whereBetween('paid_at', [$lo, $hi]);
 
-        return $on(DB::table('boda_paybill_confirmations'))->exists()
-            || $on(DB::table('boda_commission_payments'))->whereNotNull('mpesa_receipt')->exists();
+        return array_values(array_unique(array_map(fn ($id): string => strtoupper(trim((string) $id)), [
+            ...$on(DB::table('boda_paybill_confirmations'))->pluck('trans_id')->all(),
+            ...$on(DB::table('boda_commission_payments'))->whereNotNull('mpesa_receipt')->pluck('mpesa_receipt')->all(),
+        ])));
     }
 
-    /** Pull answering no records for a window we hold payments in: not registered (or lost) for this app. */
+    /** Pull answering without payments we hold in the window: not registered (or lost) for this app. */
     private function markBlind(string $brand, string $code): void
     {
         DB::table('boda_pull_shortcodes')->where('brand', $brand)->whereRaw("ltrim(short_code, '0') = ?", [self::norm($code)])
             ->update(['blind_at' => now(), 'updated_at' => now()]);
-        Log::warning('boda paybill pull: shortcode answers no records though we hold payments', ['brand' => $brand, 'short_code' => $code]);
+        Log::warning('boda paybill pull: shortcode answers without payments we hold', ['brand' => $brand, 'short_code' => $code]);
         $this->alert(new PlatformEvent(
             event: 'boda.paybill.pull_blind',
             severity: 'high',
             class: 'alert',
             title: 'Boda fee shortcode not registered for Pull',
-            summary: "Pull answers no records for {$brand} shortcode {$code} although we hold payments in the window, so a lost confirmation there would not be found. "
+            summary: "Pull answers without payments we hold for {$brand} shortcode {$code}, so a lost confirmation there would not be found. "
                 .'The window is not counted pulled (stale, then a gap past '.self::MAX_HOURS.'h). Run boda:pull-paybill --register; meanwhile boda:book-paybill takes statement payments on it.',
             brand: $brand,
             subject: ['type' => 'boda_paybill', 'id' => 'pull_blind'],

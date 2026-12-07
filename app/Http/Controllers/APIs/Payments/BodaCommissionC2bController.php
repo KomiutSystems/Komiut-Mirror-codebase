@@ -21,7 +21,8 @@ use Illuminate\Support\Facades\Log;
  * Same locks as the wallet float's confirmation: the secret in the registered
  * URL authenticates (unset: nothing settles), callback.source:safaricom checks
  * the sender's address (a refused post is kept for replay), and the body's
- * shortcode must be the brand's.
+ * shortcode must be the brand's. A post on a URL no secret matches is kept only
+ * while that address check is on.
  * The raw body goes to mpesa_logs first, so a run that failed can be replayed
  * (boda:ingest-paybill); the app log gets identifiers only, never the payer.
  * Always 200 with Safaricom's expected body; rejections go to the log.
@@ -30,7 +31,7 @@ class BodaCommissionC2bController extends Controller
 {
     public function __construct(private CommissionPayments $payments) {}
 
-    public function confirmation(Request $request, string $secret): Response
+    public function confirmation(Request $request, #[\SensitiveParameter] string $secret): Response
     {
         $brand = $this->payments->brandForC2bSecret($secret);
         $fields = (array) $request->all();
@@ -38,6 +39,13 @@ class BodaCommissionC2bController extends Controller
             // Another merchant's shortcode pointed at a URL of ours: not our money, so its payer is not kept.
             Log::warning('boda paybill: confirmation for a shortcode no brand has, on an unknown URL, not kept', [
                 'trans_id' => self::safeTransId($fields), 'short_code' => is_scalar($fields['BusinessShortCode'] ?? null) ? mb_substr((string) $fields['BusinessShortCode'], 0, 16) : null]);
+
+            return $this->ack();
+        }
+        if ($brand === null && (array) config('services.safaricom.source_ips', []) === [] && $request->attributes->get(CallbackSourceAllowlist::REPLAY) !== true) {
+            // No secret and no address check: anyone could have sent it. Not kept; Pull records it if it is real.
+            Log::error('boda paybill: confirmation on an unknown URL with the Safaricom address check off, not kept', ['trans_id' => self::safeTransId($fields)]);
+            $this->alertUnverified();
 
             return $this->ack();
         }
@@ -81,6 +89,25 @@ class BodaCommissionC2bController extends Controller
         }
 
         return $this->ack();
+    }
+
+    private function alertUnverified(): void
+    {
+        try {
+            app(PlatformNotifier::class)->dispatch(new PlatformEvent(
+                event: 'boda.paybill.unknown_url_unverified',
+                severity: 'critical',
+                class: 'alert',
+                title: 'Boda Paybill post on an unregistered URL not kept',
+                summary: 'A C2B confirmation reached an old URL while SAFARICOM_SOURCE_IPS is empty, so its sender cannot be checked: not kept. Pull records it if real. Set SAFARICOM_SOURCE_IPS and run boda:register-paybill.',
+                subject: ['type' => 'boda_paybill', 'id' => 'unknown_url_unverified'],
+                data: [],
+                dedupeKey: 'boda.paybill.unknown_url_unverified',
+                windowMinutes: 60,
+            ));
+        } catch (\Throwable $e) {
+            report(new \RuntimeException('boda paybill: unknown URL alert failed: '.$e::class));
+        }
     }
 
     /** @param  array<string, mixed>  $fields */
@@ -133,7 +160,7 @@ class BodaCommissionC2bController extends Controller
     }
 
     /** Only called if Safaricom enables external validation: every payment is accepted. */
-    public function validation(Request $request, string $secret): Response
+    public function validation(Request $request, #[\SensitiveParameter] string $secret): Response
     {
         return $this->ack();
     }

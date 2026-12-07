@@ -46,6 +46,9 @@ RUN { \
       # refuses most phone photos; boda KYC photos go up to 7 MB. Matches nginx.
       echo 'upload_max_filesize=8M'; \
       echo 'post_max_size=8M'; \
+      # Built-in default is 0: stack traces in the log would carry call arguments
+      # (MSISDNs, the C2B secret, STK nonces). Also on the CLI scan dir.
+      echo 'zend.exception_ignore_args=On'; \
     } > /usr/local/etc/php/conf.d/hardening.ini \
     # Recycle each php-fpm worker after 500 requests, so state left behind by
     # one request cannot live on in that worker indefinitely (CVE-2026-109619

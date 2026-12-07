@@ -27,10 +27,10 @@ use Throwable;
 class DarajaClient
 {
     public function __construct(
-        private readonly string $consumerKey,
-        private readonly string $consumerSecret,
+        #[\SensitiveParameter] private readonly string $consumerKey,
+        #[\SensitiveParameter] private readonly string $consumerSecret,
         private readonly string $shortCode,
-        private readonly string $passKey,
+        #[\SensitiveParameter] private readonly string $passKey,
         private readonly bool $live,
     ) {}
 
@@ -251,7 +251,7 @@ class DarajaClient
      *
      * @return array<string, mixed>|null
      */
-    public function stkQuery(string $checkoutRequestId): ?array
+    public function stkQuery(#[\SensitiveParameter] string $checkoutRequestId): ?array
     {
         $token = $this->token();
         if (! $token) {
@@ -297,10 +297,10 @@ class DarajaClient
      * @return array<string, mixed>|null null when Safaricom gave no usable answer
      */
     public function stkPush(
-        string $msisdn,
+        #[\SensitiveParameter] string $msisdn,
         int $amount,
         string $accountReference,
-        string $callbackUrl,
+        #[\SensitiveParameter] string $callbackUrl,
         string $description = 'Wallet top-up',
     ): ?array {
         $this->lastPushStatus = null;

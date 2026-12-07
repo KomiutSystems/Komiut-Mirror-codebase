@@ -37,7 +37,7 @@ class PlatformNotifier
                     'occurred_at' => $now,
                     'read_at' => null,            // a fresh occurrence re-surfaces it
                     'title' => $event->title,     // keep the latest rendered copy
-                    'summary' => $event->summary,
+                    'summary' => mb_substr($event->summary, 0, 300),
                     'data' => $event->data,
                 ])->save();
 

@@ -23,7 +23,7 @@ class BodaCommissionCallbackController extends Controller
 {
     public function __construct(private readonly CommissionPayments $payments) {}
 
-    public function __invoke(Request $request, string $nonce): JsonResponse
+    public function __invoke(Request $request, #[\SensitiveParameter] string $nonce): JsonResponse
     {
         $callback = (array) $request->input('Body.stkCallback', []);
         $paymentId = rescue(fn () => BodaCommissionPayment::where('callback_nonce', $nonce)->value('id'), null, false);
