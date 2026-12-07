@@ -1067,8 +1067,8 @@ final class CommissionPayments
     /**
      * Payments of the rider of that amount whose time (or, without one, the prompt's)
      * is within TWIN_MINUTES of $paidAt and whose transaction a support booking of it
-     * would credit again: credited on a receipt more than a booking vouches for (a
-     * booking-only one is bookedTwin's), or a prompt whose own transaction is unknown
+     * would credit again: credited on a receipt (Safaricom's, or another booking of
+     * the same statement line typed otherwise), or a prompt whose own transaction is unknown
      * (settled without a receipt, or open with no final answer). Any shortcode: the
      * typed one is no more trusted than the TransID. As "id (receipt)", for support.
      *
@@ -1080,7 +1080,7 @@ final class CommissionPayments
 
         return BodaCommissionPayment::where('brand', (string) $rider->brand)->where('rider_id', $rider->id)->where('amount_cents', $cents)
             ->whereRaw('coalesce(paid_at, created_at) between ? and ?', $window)
-            ->where(fn (Builder $q) => $q->where(fn (Builder $q) => $q->whereNotNull('ledger_id')->whereNotNull('mpesa_receipt')->whereNotIn('mpesa_receipt', self::bookingOnlyIds()))
+            ->where(fn (Builder $q) => $q->where(fn (Builder $q) => $q->whereNotNull('ledger_id')->whereNotNull('mpesa_receipt'))
                 ->orWhere(fn (Builder $q) => $q->where('via', BodaCommissionPayment::STK)->whereNull('mpesa_receipt')->where(fn (Builder $q) => $q->whereNotNull('ledger_id')
                     ->orWhere(fn (Builder $q) => $q->whereIn('status', [BodaCommissionPayment::PENDING, BodaCommissionPayment::TIMED_OUT])->whereNull('answered_at')))))
             ->orderBy('id')->get()->map(fn (BodaCommissionPayment $p): string => $p->id.' ('.($p->mpesa_receipt ?? 'no receipt').')')->all();

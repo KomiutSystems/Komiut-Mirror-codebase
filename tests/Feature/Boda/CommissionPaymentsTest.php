@@ -2907,11 +2907,12 @@ final class CommissionPaymentsTest extends QueueTestCase
             'TLINGAP' => ['blind_at' => null, 'gap_from' => now()->subHours(2), 'gap_to' => now()],
             'TLREKEYED' => ['gap_from' => null, 'gap_to' => null, 'app_key_hash' => hash('sha256', 'other-key')],
         ];
-        foreach ($states as $id => $state) {
-            DB::table('boda_pull_shortcodes')->update($state);
-            $book($id)->assertSuccessful();
+        // Each its own amount: the same amount within the hour would be a possible_duplicate whatever Pull's state.
+        foreach (array_keys($states) as $i => $id) {
+            DB::table('boda_pull_shortcodes')->update($states[$id]);
+            $book($id, 'BR', ['amount' => (string) (20 + $i)])->assertSuccessful();
         }
-        $book('TLTYPEDPHONE', '0712345678', ['--rider' => $rider->id])->assertSuccessful();
+        $book('TLTYPEDPHONE', '0712345678', ['--rider' => $rider->id, 'amount' => '30'])->assertSuccessful();
         $this->assertSame(6, BodaCommissionPayment::where('status', 'completed')->count());
     }
 
@@ -3653,12 +3654,13 @@ final class CommissionPaymentsTest extends QueueTestCase
         DB::table('boda_pull_shortcodes')->update(['registered_at' => now()->subDays(3), 'pulled_to' => now()->subMinutes(30)]);
         $a = $this->makeRider();
         $b = $this->makeRider();
-        $book = fn (string $id, string $account, Carbon $at) => $this->artisan('boda:book-paybill', ['brand' => 'testing', 'trans_id' => $id, 'amount' => '100',
+        $book = fn (string $id, string $account, Carbon $at, array $extra = []) => $this->artisan('boda:book-paybill', $extra + ['brand' => 'testing', 'trans_id' => $id, 'amount' => '100',
             'short_code' => '4123456', 'account' => $account, 'paid_at' => $at->copy()->setTimezone('Africa/Nairobi')->format('Y-m-d H:i:s'), '--statement-checked' => true]);
         // B paid BR<B>, live C2B lost; support books it typing BR<A>. Another booked right; a third from an account Pull would not keep.
         $book('TLBOOK1', 'BR'.$a->id, now()->subMinutes(90))->assertSuccessful();
         $book('TLBOOK2', 'BR'.$b->id, now()->subMinutes(80))->assertSuccessful();
-        $book('TLBOOK3', 'BR'.$b->id, now()->subMinutes(70))->assertSuccessful();
+        $book('TLBOOK3', 'BR'.$b->id, now()->subMinutes(70))->expectsOutputToContain('possible_duplicate')->assertFailed();
+        $book('TLBOOK3', 'BR'.$b->id, now()->subMinutes(70), ['--as-new' => true])->assertSuccessful();
         $byCode = ['4123456' => [$this->pulled('TLBOOK1', now()->subMinutes(90), 'BR'.$b->id, '100'), $this->pulled('TLBOOK2', now()->subMinutes(80), 'BR'.$b->id, '100'),
             $this->pulled('TLBOOK3', now()->subMinutes(70), '0712345678', '100')]];
         $this->pullOn($byCode);
@@ -3827,5 +3829,24 @@ final class CommissionPaymentsTest extends QueueTestCase
         $this->assertSame([null, 'booked_twin', 1], [...$this->kept('TLK3AB9XQ2'), $this->credits()]);
         $this->artisan('boda:match-paybill', ['trans_id' => 'TLK3AB9XQ2', 'rider' => $rider->id, '--as-new' => true])->assertSuccessful();
         $this->assertSame(2, $this->credits());
+    }
+
+    #[Test]
+    public function a_second_booking_of_one_statement_line_typed_differently_is_refused_beside_the_first(): void
+    {
+        $this->paybillOn();
+        DB::table('boda_pull_shortcodes')->update(['registered_at' => now()->subDays(3), 'pulled_to' => now()->subHours(3)]);
+        $rider = $this->makeRider();
+        $this->owe($rider, 600);
+        $at = now()->subHours(2);
+        // Two of support book the same statement line, the second typing the TransID wrong: refused, naming the first.
+        $this->book('TLTWOBOOK', '200', '600000', 'BR'.$rider->id, $at)->assertSuccessful();
+        $first = (int) BodaCommissionPayment::where('mpesa_receipt', 'TLTWOBOOK')->value('id');
+        $this->book('TLTWOBOOQ', '200', '600000', 'BR'.$rider->id, $at->copy()->addMinutes(5))
+            ->expectsOutputToContain("possible_duplicate: payment(s) {$first} (TLTWOBOOK)")->assertFailed();
+        $byCode = ['600000' => [$this->pulled('TLTWOBOOK', $at, 'BR'.$rider->id, '200')], '4123456' => []];
+        $this->pullOn($byCode);
+        $this->artisan('boda:pull-paybill')->assertSuccessful();
+        $this->assertSame(1, $this->credits());
     }
 }
