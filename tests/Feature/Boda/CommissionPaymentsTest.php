@@ -3886,6 +3886,11 @@ final class CommissionPaymentsTest extends QueueTestCase
         $p = BodaCommissionPayment::findOrFail($this->pay($rider, 60)->assertStatus(202)->json('payment.id'));
         $this->daraja($p, '0', 'TLR1');
         $this->travel(1)->hours();
+        // A KP<P> row on no brand's URL proves no time: Q still blocks it, whatever TransTime it names.
+        app(CommissionPayments::class)->keep('', ['TransID' => 'TLNOURL', 'TransAmount' => '60.00', 'BusinessShortCode' => '4123456', 'BillRefNumber' => 'KP'.$p->id,
+            'TransTime' => $this->transTime(now()), 'MSISDN' => '254712345678'], 'unknown_url');
+        $this->artisan('boda:match-paybill', ['trans_id' => 'TLNOURL', 'rider' => $rider->id, '--as-new' => true, '--statement-checked' => true])
+            ->expectsOutputToContain('prompt(s) '.$q->id)->assertFailed();
         $this->promptC2b($p, 'TLR2', ['TransTime' => $this->transTime(now())]);
         $this->assertSame([null, 'prompt_mismatch'], $this->kept('TLR2'));
         $this->artisan('boda:match-paybill', ['trans_id' => 'TLR2', 'rider' => $rider->id, '--as-new' => true])->assertSuccessful();

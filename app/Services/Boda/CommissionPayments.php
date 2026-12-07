@@ -989,8 +989,9 @@ final class CommissionPayments
     /**
      * For a KP<id> row: prompts of the rider credited or the one the id names, on
      * its shortcode, whose own transaction is unknown: settled without a receipt,
-     * or open with no final answer; sent no more than 48h before it was paid.
-     * Empty for any other account.
+     * or open with no final answer; sent no more than 48h before it was paid
+     * (Safaricom's time; any time for a row kept on no brand's URL). Empty for
+     * any other account.
      *
      * @return list<int>
      */
@@ -1006,8 +1007,9 @@ final class CommissionPayments
         return BodaCommissionPayment::where('brand', $brand)->where('via', BodaCommissionPayment::STK)->whereIn('rider_id', $riders)
             ->whereRaw("ltrim(coalesce(short_code, ''), '0') = ?", [ltrim(trim((string) $row->short_code), '0')])
             ->whereNull('mpesa_receipt')
-            // A prompt's own transaction is paid while it is on the phone: one sent over Pull's 48h (+slack) before this was paid can't be it.
-            ->when($row->paid_at !== null, fn (Builder $q) => $q->where('created_at', '>', Carbon::parse((string) $row->paid_at, 'UTC')
+            // A prompt's own transaction is paid while it is on the phone: one sent over Pull's 48h (+slack) before this was paid
+            // can't be it. Only Safaricom's time counts (a brand's URL or Pull): a row kept on no brand's URL proves none.
+            ->when($row->paid_at !== null && (string) $row->brand !== '', fn (Builder $q) => $q->where('created_at', '>', Carbon::parse((string) $row->paid_at, 'UTC')
                 ->subHours(PaybillPull::MAX_HOURS)->subSeconds(PullTransactionImporter::MAX_CLOCK_DRIFT)))
             ->where(fn (Builder $q) => $q->whereNotNull('ledger_id')
                 ->orWhere(fn (Builder $q) => $q->whereIn('status', [BodaCommissionPayment::PENDING, BodaCommissionPayment::TIMED_OUT])->whereNull('answered_at')))
