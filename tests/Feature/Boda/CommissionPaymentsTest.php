@@ -1673,6 +1673,46 @@ final class CommissionPaymentsTest extends QueueTestCase
     }
 
     #[Test]
+    public function pull_reads_the_second_page_by_page_number_and_a_repeated_page_is_no_answer(): void
+    {
+        // Live Pull pages by OffSetValue 0, 1, 2 (100 rows a page); a row offset read page 0 only.
+        $this->paybillOn();
+        $this->at('2026-12-05 10:00');
+        $rider = $this->makeRider();
+        $other = $this->makeRider();
+        $this->owe($rider, 120);
+        $this->at('2026-12-06 10:40');
+        $this->c2b(['BillRefNumber' => 'BR'.$other->id, 'TransID' => 'TL8HELD', 'TransTime' => '20261206100000', 'TransAmount' => '30']);
+        $row = fn (string $id, string $at, string $ref, string $amount): array => [
+            'transactionId' => $id, 'trxDate' => $at, 'msisdn' => '2547****678', 'sender' => 'JANE DOE', 'transactiontype' => 'c2b-pay-bill-debit',
+            'billreference' => $ref, 'amount' => $amount, 'organizationname' => 'Komiut'];
+        $pages = [[$row('TL8HELD', '2026-12-06T10:00:00Z', 'BR'.$other->id, '30')], [$row('TL8PAGE2', '2026-12-06T09:30:00Z', 'BR'.$rider->id, '120')]];
+        $repeat = false;
+        Http::fake([
+            '*pulltransactions/v1/query*' => function (Request $req) use (&$pages, &$repeat) {
+                $page = (int) $req['OffSetValue'];
+                $rows = (string) $req['ShortCode'] === '600000' ? ($pages[$repeat ? 0 : $page] ?? []) : [];
+
+                return $rows === []
+                    ? Http::response(['ResponseCode' => '1001', 'ResponseMessage' => 'No records found'])
+                    : Http::response(['ResponseRefID' => 'r', 'ResponseCode' => '1000', 'ResponseMessage' => 'Success', 'Response' => [$rows]]);
+            },
+            '*pulltransactions/v1/register*' => Http::response(['ResponseRefID' => 'r', 'ResponseCode' => '1001', 'ResponseStatus' => 'Shortcode already registered']),
+        ]);
+
+        $this->artisan('boda:pull-paybill')->assertSuccessful();
+        $this->assertSame([$rider->id, 'completed'], [BodaCommissionPayment::where('mpesa_receipt', 'TL8PAGE2')->value('rider_id'), BodaCommissionPayment::where('mpesa_receipt', 'TL8PAGE2')->value('status')]);
+        Http::assertSent(fn ($req) => str_contains($req->url(), 'pulltransactions/v1/query') && (string) $req['OffSetValue'] === '1');
+
+        // Safaricom answering page 0 for every page: the window is unread, never complete.
+        $before = $this->pulledTo('600000');
+        $repeat = true;
+        $this->travel(2)->hours();
+        $this->artisan('boda:pull-paybill');
+        $this->assertSame($before, $this->pulledTo('600000'), 'a repeated page does not advance the pulled mark');
+    }
+
+    #[Test]
     public function a_paybill_payment_safaricom_never_confirmed_is_found_by_pull_and_credited_once(): void
     {
         $this->paybillOn();

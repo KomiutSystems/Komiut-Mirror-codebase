@@ -427,8 +427,10 @@ final class PaybillPull
     private function fetch(DarajaClient $client, string $code, Carbon $from, Carbon $to, int $depth = 0): ?array
     {
         $rows = [];
-        for ($page = 0, $offset = 0; $page < self::MAX_PAGES; $page++) {
-            $res = $client->pullQuery($code, self::nairobi($from), self::nairobi($to), $offset);
+        $seen = [];
+        for ($page = 0; $page < self::MAX_PAGES; $page++) {
+            // OffSetValue is the PAGE number, as live Pull answers (2026-12-08).
+            $res = $client->pullQuery($code, self::nairobi($from), self::nairobi($to), $page);
             if (! self::answered($res, $page)) {
                 return null;
             }
@@ -436,8 +438,21 @@ final class PaybillPull
             if ($batch === []) {
                 return $rows;
             }
+            // A page of receipts already read: Safaricom ignored the page, so the set is unknown.
+            $fresh = 0;
+            foreach ($batch as $raw) {
+                $id = (string) (array_change_key_case((array) $raw, CASE_LOWER)['transactionid'] ?? '');
+                if ($id === '' || ! isset($seen[$id])) {
+                    $fresh++;
+                    $seen[$id] = true;
+                }
+            }
+            if ($fresh === 0) {
+                Log::warning('boda paybill pull: a page repeated rows already read', ['short_code' => $code, 'page' => $page]);
+
+                return null;
+            }
             array_push($rows, ...$batch);
-            $offset += count($batch);
         }
         if ($depth >= self::MAX_SPLITS || $from->diffInSeconds($to) < 600) {
             Log::warning('boda paybill pull: window too full to read whole', ['short_code' => $code]);
