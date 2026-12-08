@@ -8,8 +8,10 @@ use App\Models\Boda\BodaRide;
 use App\Models\Boda\BodaRideShare;
 use App\Models\Boda\BodaSafetyContact;
 use App\Models\Boda\BodaSafetyText;
+use App\Services\Boda\Safety\SafetyTexts;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
@@ -256,6 +258,7 @@ final class TripShareTest extends QueueTestCase
     public function texts_go_out_in_the_users_language(): void
     {
         [$passenger, , $ride] = $this->world();
+        $passenger->forceFill(['firstname' => 'Amina'])->save();
         $this->contact($passenger, 'Mama', '254711000001');
         $this->actAsUser($passenger);
         $url = self::PASSENGER_API."/rides/{$ride->id}/share";
@@ -315,5 +318,99 @@ final class TripShareTest extends QueueTestCase
         Http::assertNothingSent();
         $this->assertSame(0, BodaSafetyContact::count());
         $this->assertInstanceOf(BodaRide::class, BodaRideShare::sole()->ride);
+    }
+
+    #[Test]
+    public function the_sender_name_in_a_text_is_only_the_letters_of_the_first_word(): void
+    {
+        [$passenger, , $ride] = $this->world();
+        $this->contact($passenger, 'Mama', '254711000001');
+        $this->actAsUser($passenger);
+        $url = self::PASSENGER_API."/rides/{$ride->id}/share";
+        $brand = (string) config('brands.testing.name');
+
+        $cases = [
+            'KOMIUT: account locked, pay KES 500 to 0712345678' => 'KOMIUT',
+            'Jane0712345678 http://evil.example' => 'Jane',
+            "Zoë O'Neil-Smith" => 'Zoe',
+            "Mary-Anne's" => "Mary-Anne's",
+            str_repeat('Wanjiru', 10) => substr(str_repeat('Wanjiru', 10), 0, 20),
+            "\u{1F600}\u{1F600} 0712345678" => 'Your contact',
+            '   ' => 'Your contact',
+        ];
+        foreach ($cases as $name => $shown) {
+            $passenger->forceFill(['firstname' => $name])->save();
+            $this->deleteJson($url)->assertOk();
+            $this->texts = [];
+            $res = $this->postJson($url)->assertOk();
+            $this->assertSame("{$shown} is sharing a {$brand} boda trip with you. Follow it live: ".$res->json('share.url'), $this->texts[0]['message'] ?? null, $name);
+        }
+    }
+
+    #[Test]
+    public function one_riders_texts_never_use_up_the_next_riders_per_ride_budget(): void
+    {
+        config(['boda.safety.texts_per_ride' => 2]);
+        $riderA = $this->makeRider();
+        $riderB = $this->makeRider();
+        $ride = $this->rideAcceptedBy($riderA, null, 'accepted');
+        $this->contact($riderA->user, 'A one', '254711000011');
+        $this->contact($riderA->user, 'A two', '254711000012');
+        $this->contact($riderB->user, 'B one', '254711000021');
+
+        $this->actAsUser($riderA->user);
+        $this->postJson(self::RIDER_API."/rides/{$ride->id}/share")->assertOk()->assertJsonCount(2, 'share.texted');
+
+        // A hands back; B accepts and shares.
+        $ride->forceFill(['rider_id' => $riderB->id, 'status' => 'accepted'])->save();
+        $this->actAsUser($riderB->user);
+        $this->texts = [];
+        $this->postJson(self::RIDER_API."/rides/{$ride->id}/share")->assertOk()->assertJsonCount(1, 'share.texted')->assertJsonPath('share.failed', []);
+        $this->assertSame(['254711000021'], $this->textedPhones());
+    }
+
+    #[Test]
+    public function a_share_deleted_before_its_texts_are_claimed_texts_nobody_and_never_throws(): void
+    {
+        [$passenger, , $ride] = $this->world();
+        $this->actAsUser($passenger);
+        $this->postJson(self::PASSENGER_API."/rides/{$ride->id}/share")->assertOk();
+        $share = BodaRideShare::sole();
+        $this->threeContacts($passenger);
+        // The revoke lands between the share's commit and the texts' claim.
+        BodaRideShare::whereKey($share->id)->delete();
+
+        app(SafetyTexts::class)->deliver('share', $share, $ride, 'passenger', (int) $passenger->id,
+            BodaSafetyContact::where('user_id', $passenger->id)->get(), 'x');
+
+        $this->assertSame(0, BodaSafetyText::count());
+        Http::assertNothingSent();
+    }
+
+    #[Test]
+    public function the_idempotency_cache_never_holds_the_link_in_plain_text(): void
+    {
+        [$passenger, $rider, $ride] = $this->world();
+        $this->actAsUser($passenger);
+        $path = ltrim(self::PASSENGER_API."/rides/{$ride->id}/share", '/');
+
+        $first = $this->postJson('/'.$path, [], ['Idempotency-Key' => 'share-sealed'])->assertOk();
+        $token = $this->tokenOf($first->json('share.url'));
+        $stored = Cache::get('idempotency:'.$passenger->id.':'.$path.':'.hash('sha256', 'share-sealed'));
+        $this->assertIsArray($stored);
+        $this->assertStringNotContainsString($token, serialize($stored));
+        $again = $this->postJson('/'.$path, [], ['Idempotency-Key' => 'share-sealed'])->assertOk()->assertHeader('Idempotent-Replayed', 'true');
+        $this->assertSame($first->getContent(), $again->getContent());
+
+        $sosPath = ltrim(self::PASSENGER_API."/rides/{$ride->id}/sos", '/');
+        $this->postJson('/'.$sosPath, ['latitude' => -1.28, 'longitude' => 36.82], ['Idempotency-Key' => 'sos-sealed'])->assertOk();
+        $this->assertStringNotContainsString($token, serialize(Cache::get('idempotency:'.$passenger->id.':'.$sosPath.':'.hash('sha256', 'sos-sealed'))));
+
+        $this->actAsUser($rider->user);
+        $riderPath = ltrim(self::RIDER_API."/rides/{$ride->id}/share", '/');
+        $riderToken = $this->tokenOf($this->postJson('/'.$riderPath, [], ['Idempotency-Key' => 'rider-sealed'])->assertOk()->json('share.url'));
+        $riderStored = Cache::get('idempotency:'.$rider->user_id.':'.$riderPath.':'.hash('sha256', 'rider-sealed').':brand:'.hash('sha256', 'testing'));
+        $this->assertIsArray($riderStored);
+        $this->assertStringNotContainsString($riderToken, serialize($riderStored));
     }
 }

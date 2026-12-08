@@ -394,6 +394,48 @@ final class ApiShapeTest extends QueueTestCase
     }
 
     #[Test]
+    public function an_updated_and_a_deleted_passenger_contact_have_frozen_keys(): void
+    {
+        $this->fakeSms();
+        $passenger = $this->makePassenger();
+        $contact = $this->contact($passenger, 'Mama', '254711000001');
+        Sanctum::actingAs($passenger);
+
+        $this->assertSnapshot('passenger_contact', $this->putJson(self::API.'/passenger/contacts/'.$contact->id, ['name' => 'Mum'])->assertOk());
+        $this->assertSnapshot('contact_deleted', $this->deleteJson(self::API.'/passenger/contacts/'.$contact->id)->assertOk());
+        $this->assertNoRouterCall();
+    }
+
+    #[Test]
+    public function an_added_updated_and_deleted_rider_contact_have_frozen_keys(): void
+    {
+        $this->fakeSms();
+        Sanctum::actingAs($this->makeRider()->user);
+
+        $added = $this->postJson(self::API.'/rider/contacts', ['name' => 'Mama', 'phone' => '0711000001'])->assertCreated();
+        $this->assertSnapshot('rider_contact', $added);
+        $id = (int) $added->json('contact.id');
+        $this->assertSnapshot('rider_contact', $this->putJson(self::API.'/rider/contacts/'.$id, ['phone' => '0711000002'])->assertOk());
+        $this->assertSnapshot('contact_deleted', $this->deleteJson(self::API.'/rider/contacts/'.$id)->assertOk());
+        $this->assertNoRouterCall();
+    }
+
+    #[Test]
+    public function a_deleted_share_has_frozen_keys_on_each_side(): void
+    {
+        $this->fakeSms();
+        [$passenger, $rider, $ride] = $this->world('accepted');
+        Sanctum::actingAs($passenger);
+        $this->postJson(self::API.'/rides/'.$ride->id.'/share')->assertOk();
+        $this->assertSnapshot('ride_unshare', $this->deleteJson(self::API.'/rides/'.$ride->id.'/share')->assertOk()->assertExactJson(['share' => null]));
+
+        Sanctum::actingAs($rider->user);
+        $this->postJson(self::API.'/rider/rides/'.$ride->id.'/share')->assertOk();
+        $this->assertSnapshot('ride_unshare', $this->deleteJson(self::API.'/rider/rides/'.$ride->id.'/share')->assertOk()->assertExactJson(['share' => null]));
+        $this->assertNoRouterCall();
+    }
+
+    #[Test]
     public function a_passenger_share_has_frozen_keys(): void
     {
         $this->fakeSms();

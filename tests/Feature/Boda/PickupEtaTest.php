@@ -280,4 +280,19 @@ final class PickupEtaTest extends QueueTestCase
 
         $this->assertNull($this->poll($ride));
     }
+
+    #[Test]
+    public function the_poll_reads_the_eta_on_the_presence_connection_never_a_second_one(): void
+    {
+        [, $ride] = $this->acceptedFixture();
+        // The gate's connection is unreachable: the poll and the job's write must not need it.
+        config([
+            'database.redis.boda_eta_dead' => ['host' => RedisPresenceTest::redisHost(), 'port' => 1, 'database' => 0, 'prefix' => '', 'timeout' => 0.05, 'read_timeout' => 0.05],
+            'boda.eta.redis_connection' => 'boda_eta_dead',
+        ]);
+
+        app(PickupEta::class)->store((int) $ride->id, (int) $ride->rider_id, 7);
+        $this->assertSame('7', (string) $this->raw('GET', PickupEta::key((int) $ride->id, (int) $ride->rider_id)));
+        $this->assertSame(7, $this->poll($ride));
+    }
 }

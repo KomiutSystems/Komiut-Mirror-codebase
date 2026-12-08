@@ -188,4 +188,34 @@ final class TripTrackTest extends QueueTestCase
         $this->assertSame('/api/v1/auth/boda/rides/12/share', SecretPath::redact('/api/v1/auth/boda/rides/12/share'));
         $this->assertSame('/api/v1/auth/boda/rides/current', SecretPath::redact('/api/v1/auth/boda/rides/current'));
     }
+
+    #[Test]
+    public function nginx_writes_no_error_log_for_a_share_token_on_any_hop(): void
+    {
+        $token = str_repeat('a', 43);
+        foreach (['prod', 'staging'] as $env) {
+            $servers = preg_split('/^server \{/m', (string) file_get_contents(base_path("Docker/{$env}/nginx.conf")));
+            array_shift($servers);
+            $this->assertNotEmpty($servers);
+            foreach ($servers as $i => $server) {
+                preg_match_all('/^\s*location ~ (\S+) \{(.*?)^\s*\}/ms', $server, $locations, PREG_SET_ORDER);
+                foreach (['/t/'.$token, '/api/boda/track/'.$token] as $uri) {
+                    $hit = null;
+                    foreach ($locations as [, $re, $body]) {
+                        if (preg_match('#'.$re.'#', $uri) === 1) {
+                            $hit = $body;
+                            break;
+                        }
+                    }
+                    $where = "{$env} server {$i} {$uri}";
+                    $this->assertNotNull($hit, $where);
+                    // php directly: a try_files hop lands in the generic .php location, which logs.
+                    $this->assertMatchesRegularExpression('/^\s*error_log \/dev\/null;/m', $hit, $where);
+                    $this->assertMatchesRegularExpression('/^\s*fastcgi_pass /m', $hit, $where);
+                    $this->assertStringContainsString('SCRIPT_FILENAME $document_root/index.php;', $hit, $where);
+                    $this->assertStringNotContainsString('try_files', $hit, $where);
+                }
+            }
+        }
+    }
 }
