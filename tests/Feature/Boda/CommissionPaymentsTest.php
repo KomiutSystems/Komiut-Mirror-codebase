@@ -1697,8 +1697,9 @@ final class CommissionPaymentsTest extends QueueTestCase
     public function pull_reads_the_second_page_by_page_number_and_a_repeated_page_is_no_answer(): void
     {
         // Live Pull pages by OffSetValue 0, 1, 2 (100 rows a page); a row offset read page 0 only.
-        $this->paybillOn();
+        // Clock first: registration stamps now(), and the real date must not decide the window.
         $this->at('2026-12-05 10:00');
+        $this->paybillOn();
         $rider = $this->makeRider();
         $other = $this->makeRider();
         $this->owe($rider, 120);
@@ -1736,8 +1737,9 @@ final class CommissionPaymentsTest extends QueueTestCase
     #[Test]
     public function a_paybill_payment_safaricom_never_confirmed_is_found_by_pull_and_credited_once(): void
     {
-        $this->paybillOn();
+        // Clock first: registration stamps now(), and the real date must not decide the window.
         $this->at('2026-12-05 10:00');
+        $this->paybillOn();
         $rider = $this->makeRider();
         $other = $this->makeRider();
         $this->owe($rider, 120);
