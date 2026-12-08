@@ -49,10 +49,11 @@ return [
         'texts_global_hour' => (int) env('BODA_SAFETY_TEXTS_GLOBAL_HOUR', 500),  // SMS-pumping breaker
         'sms_timeout' => (float) env('BODA_SAFETY_SMS_TIMEOUT', 5),
         'sending_stale_seconds' => 120,
-        // Share link base per brand: https://<host>/t/<token>. Unknown brand: app.url.
+        // Share link base per brand: https://<host>/t/<token>, the apex nginx sends to php. Unknown brand: app.url.
+        // Never the dashboard URL (app.* is the Next.js app, which has no /t/). A brand's host must resolve to that brand or none.
         'share_urls' => [
-            'komiut' => rtrim((string) env('KOMIUT_BODA_SHARE_URL', env('KOMIUT_DASHBOARD_URL', 'https://komiut.com')), '/'),
-            'safiri' => rtrim((string) env('SAFIRI_BODA_SHARE_URL', env('SAFIRI_DASHBOARD_URL', 'https://2safiri.co.ke')), '/'),
+            'komiut' => rtrim((string) env('KOMIUT_BODA_SHARE_URL', 'https://komiut.com'), '/'),
+            'safiri' => rtrim((string) env('SAFIRI_BODA_SHARE_URL', 'https://2safiri.co.ke'), '/'),
         ],
     ],
 

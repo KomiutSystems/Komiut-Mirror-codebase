@@ -164,6 +164,20 @@ final class TripTrackTest extends QueueTestCase
     }
 
     #[Test]
+    public function share_links_default_to_the_brand_apex_never_the_dashboard(): void
+    {
+        $config = require base_path('config/boda.php');
+        $urls = $config['safety']['share_urls'];
+        if (env('KOMIUT_BODA_SHARE_URL') === null) {
+            $this->assertSame('https://komiut.com', $urls['komiut']);
+        }
+        if (env('SAFIRI_BODA_SHARE_URL') === null) {
+            $this->assertSame('https://2safiri.co.ke', $urls['safiri']);
+        }
+        $this->assertStringNotContainsString('DASHBOARD', (string) file_get_contents(base_path('config/boda.php')));
+    }
+
+    #[Test]
     public function share_tokens_are_masked_in_logged_paths(): void
     {
         $token = str_repeat('Ab_-', 10).'xyz';
