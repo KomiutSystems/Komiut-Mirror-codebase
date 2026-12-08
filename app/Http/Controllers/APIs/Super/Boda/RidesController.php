@@ -11,6 +11,9 @@ use App\Models\Boda\BodaRating;
 use App\Models\Boda\BodaRide;
 use App\Models\Boda\BodaRideOffer;
 use App\Models\Boda\BodaRider;
+use App\Models\Boda\BodaRideReport;
+use App\Models\Boda\BodaRideShare;
+use App\Models\Boda\BodaRideSos;
 use App\Models\Boda\BodaRiderLedgerEntry;
 use App\Services\Boda\Dispatcher;
 use App\Services\Boda\DispatchResult;
@@ -85,13 +88,14 @@ class RidesController extends Controller
      * One ride
      *
      * With every offer that went out (who, how far, what they did), the
-     * ratings, and the ledger rows it produced.
+     * ratings, the ledger rows it produced, its SOS alerts (details in the SOS
+     * queue), the passenger's reports and who shared a link (never the link).
      *
      * @authenticated
      *
      * @urlParam id integer required Example: 12
      *
-     * @response {"ride": {"id": 12, "status": "completed", "fare": 200.0, "commission": 30.0, "offers": [{"id": 30, "rider_id": 4, "plate": "KMC001A", "status": "accepted", "distance_km": 0.8, "offered_at": "2026-12-03T10:00:01+00:00", "expires_at": "2026-12-03T10:00:21+00:00", "responded_at": "2026-12-03T10:00:09+00:00"}], "ratings": [{"rater": "passenger", "stars": 5, "comment": null, "created_at": "2026-12-03T10:15:00+00:00"}], "ledger": [{"id": 8, "rider_id": 4, "ride_id": 12, "kind": "cash_commission", "amount": -30.0, "reference": "ride:12:cash_commission", "note": null, "created_by": null, "created_at": "2026-12-03T10:14:00+00:00"}]}}
+     * @response {"ride": {"id": 12, "status": "completed", "fare": 200.0, "commission": 30.0, "sos_open": false, "reports_open": 1, "offers": [{"id": 30, "rider_id": 4, "plate": "KMC001A", "status": "accepted", "distance_km": 0.8, "offered_at": "2026-12-03T10:00:01+00:00", "expires_at": "2026-12-03T10:00:21+00:00", "responded_at": "2026-12-03T10:00:09+00:00"}], "ratings": [{"rater": "passenger", "stars": 2, "comment": null, "created_at": "2026-12-03T10:15:00+00:00", "tags": ["late"]}], "ledger": [{"id": 8, "rider_id": 4, "ride_id": 12, "kind": "cash_commission", "amount": -30.0, "reference": "ride:12:cash_commission", "note": null, "created_by": null, "created_at": "2026-12-03T10:14:00+00:00"}], "sos": [], "reports": [{"id": 3, "side": "passenger", "reason": "lost_item", "note": "Blue umbrella", "status": "open", "created_at": "2026-12-03T10:20:00+00:00", "resolved_at": null}], "shares": [{"side": "passenger", "created_at": "2026-12-03T10:05:00+00:00"}]}}
      * @response 404 {"error": "That ride was not found.", "reason": "not_found"}
      */
     public function show(int $id): JsonResponse
@@ -120,9 +124,33 @@ class RidesController extends Controller
                 'stars' => (int) $r->stars,
                 'comment' => $r->comment,
                 'created_at' => BodaAdminView::time($r->created_at),
+                'tags' => array_values($r->tags ?? []),
             ])->values(),
             'ledger' => BodaRiderLedgerEntry::where('ride_id', $ride->id)->orderBy('id')->get()
                 ->map(fn (BodaRiderLedgerEntry $e): array => BodaAdminView::entry($e))->values(),
+            // Who raised it and the people involved: GET super/boda/sos.
+            'sos' => BodaRideSos::where('ride_id', $ride->id)->orderBy('id')->get()->map(fn (BodaRideSos $s): array => [
+                'id' => (int) $s->id,
+                'side' => $s->side,
+                'status' => $s->status,
+                'raised_count' => (int) $s->raised_count,
+                'location' => ['lat' => (float) $s->latitude, 'lng' => (float) $s->longitude, 'accuracy' => $s->accuracy_m],
+                'created_at' => BodaAdminView::time($s->created_at),
+                'last_raised_at' => BodaAdminView::time($s->last_raised_at),
+                'resolved_at' => BodaAdminView::time($s->resolved_at),
+            ])->values(),
+            'reports' => BodaRideReport::where('ride_id', $ride->id)->orderBy('id')->get()->map(fn (BodaRideReport $r): array => [
+                'id' => (int) $r->id,
+                'side' => $r->side,
+                'reason' => $r->reason,
+                'note' => $r->note,
+                'status' => $r->status,
+                'created_at' => BodaAdminView::time($r->created_at),
+                'resolved_at' => BodaAdminView::time($r->resolved_at),
+            ])->values(),
+            // Never the token.
+            'shares' => BodaRideShare::where('ride_id', $ride->id)->orderBy('id')->get(['side', 'created_at'])
+                ->map(fn (BodaRideShare $s): array => ['side' => $s->side, 'created_at' => BodaAdminView::time($s->created_at)])->values(),
         ]]);
     }
 

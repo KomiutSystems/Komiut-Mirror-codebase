@@ -76,6 +76,22 @@ class BodaRide extends Model
         return $this->hasMany(BodaRating::class, 'ride_id');
     }
 
+    /** The passenger's own rating of this ride. */
+    public function passengerRating()
+    {
+        return $this->hasOne(BodaRating::class, 'ride_id')->where('rater', BodaRating::PASSENGER);
+    }
+
+    public function reports()
+    {
+        return $this->hasMany(BodaRideReport::class, 'ride_id');
+    }
+
+    public function passengerReports()
+    {
+        return $this->hasMany(BodaRideReport::class, 'ride_id')->where('side', BodaRideReport::PASSENGER)->orderBy('id');
+    }
+
     public function shares()
     {
         return $this->hasMany(BodaRideShare::class, 'ride_id');

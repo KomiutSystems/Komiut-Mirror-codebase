@@ -16,13 +16,17 @@ class BodaRating extends Model
 
     public const RIDER = 'rider';
 
+    /** What a passenger may tick on a rating below 4 stars, in display order. */
+    public const PASSENGER_TAGS = ['unsafe_riding', 'no_helmet', 'overcharged', 'rude', 'late'];
+
     protected $table = 'boda_ratings';
 
-    protected $fillable = ['brand', 'ride_id', 'rater', 'stars', 'comment'];
+    protected $fillable = ['brand', 'ride_id', 'rater', 'stars', 'comment', 'tags'];
 
     protected $casts = [
         'ride_id' => 'integer',
         'stars' => 'integer',
+        'tags' => 'array',
     ];
 
     public function ride()

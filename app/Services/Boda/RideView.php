@@ -6,9 +6,11 @@ namespace App\Services\Boda;
 
 use App\Enums\Boda\OfferStatus;
 use App\Enums\Boda\RideStatus;
+use App\Models\Boda\BodaRating;
 use App\Models\Boda\BodaRide;
 use App\Models\Boda\BodaRideOffer;
 use App\Models\Boda\BodaRider;
+use App\Models\Boda\BodaRideReport;
 use App\Models\Boda\BodaRiderPresence;
 use App\Models\User;
 use App\Services\Geo\GeoDistance;
@@ -26,6 +28,8 @@ final class RideView
         return self::base($ride) + [
             'can_cancel' => $status->passengerCanCancel(),
             'rider' => $rider !== null ? self::riderCard($ride, $rider, $status->isActiveForRider()) : null,
+            'rating' => self::passengerRating($ride),
+            'reports' => self::passengerReports($ride),
         ];
     }
 
@@ -176,6 +180,36 @@ final class RideView
             // One Redis GET, only while accepted; the job fills it from the router.
             'minutes_to_pickup' => $live && $ride->status === RideStatus::Accepted ? app(PickupEta::class)->minutes((int) $ride->id, (int) $rider->id) : null,
         ];
+    }
+
+    /**
+     * The passenger's own rating. Only a completed ride can be rated: no query otherwise (the poll stays as it is).
+     *
+     * @return array{stars: int, tags: list<string>, comment: ?string}|null
+     */
+    private static function passengerRating(BodaRide $ride): ?array
+    {
+        if ($ride->status !== RideStatus::Completed) {
+            return null;
+        }
+        $r = $ride->relationLoaded('passengerRating') ? $ride->passengerRating : $ride->passengerRating()->first();
+
+        return $r instanceof BodaRating ? ['stars' => (int) $r->stars, 'tags' => array_values($r->tags ?? []), 'comment' => $r->comment] : null;
+    }
+
+    /**
+     * The passenger's reports. Only an ended ride with a rider can have one: no query otherwise.
+     *
+     * @return list<array{id: int, reason: string, status: string}>
+     */
+    private static function passengerReports(BodaRide $ride): array
+    {
+        if (! in_array($ride->status, [RideStatus::Completed, RideStatus::Cancelled], true)) {
+            return [];
+        }
+        $reports = $ride->relationLoaded('passengerReports') ? $ride->passengerReports : $ride->passengerReports()->get();
+
+        return $reports->map(fn (BodaRideReport $r): array => ['id' => (int) $r->id, 'reason' => $r->reason, 'status' => $r->status])->values()->all();
     }
 
     /** @return array{make: ?string, model: ?string, color: ?string} */

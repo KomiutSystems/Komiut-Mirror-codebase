@@ -9,8 +9,10 @@ use App\Enums\Boda\RideStatus;
 use App\Models\Boda\BodaRating;
 use App\Models\Boda\BodaRide;
 use App\Models\Boda\BodaRider;
+use App\Models\Boda\BodaRideReport;
 use App\Models\User;
 use App\Services\Boda\Pricing;
+use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Queues\QueueTestCase;
@@ -545,6 +547,144 @@ final class PassengerApiTest extends QueueTestCase
         $this->assertSame(0, BodaRating::count());
     }
 
+    #[Test]
+    public function tags_below_four_stars_are_stored_in_order_and_returned(): void
+    {
+        $passenger = $this->actAs($this->makePassenger());
+        $ride = $this->rideAcceptedBy($this->makeRider(), $passenger, 'completed');
+
+        $res = $this->postJson(self::API.'/rides/'.$ride->id.'/rate', ['stars' => 3, 'tags' => ['late', 'no_helmet'], 'comment' => 'Slow'])
+            ->assertStatus(201)
+            ->assertJsonPath('rating.tags', ['no_helmet', 'late'])
+            ->assertJsonPath('rating.comment', 'Slow');
+        $this->assertSame(['ride_id', 'rater', 'stars', 'comment', 'created_at', 'tags'], array_keys($res->json('rating')));
+        $this->assertSame(['no_helmet', 'late'], BodaRating::sole()->tags);
+
+        $this->getJson(self::API.'/rides/'.$ride->id)->assertOk()
+            ->assertJsonPath('ride.rating', ['stars' => 3, 'tags' => ['no_helmet', 'late'], 'comment' => 'Slow']);
+    }
+
+    #[Test]
+    public function tags_with_four_or_five_stars_are_refused(): void
+    {
+        $passenger = $this->actAs($this->makePassenger());
+        $ride = $this->rideAcceptedBy($this->makeRider(), $passenger, 'completed');
+
+        foreach ([4, 5] as $stars) {
+            $this->postJson(self::API.'/rides/'.$ride->id.'/rate', ['stars' => $stars, 'tags' => ['rude']])
+                ->assertStatus(422)
+                ->assertExactJson(['error' => 'Tags are only for ratings below 4 stars.', 'reason' => 'tags_not_allowed']);
+        }
+        $this->assertSame(0, BodaRating::count());
+
+        $this->postJson(self::API.'/rides/'.$ride->id.'/rate', ['stars' => 5, 'tags' => []])
+            ->assertStatus(201)->assertJsonPath('rating.tags', []);
+        $this->assertNull(BodaRating::sole()->tags);
+        $this->assertNull(BodaRating::query()->toBase()->value('tags'));
+    }
+
+    #[Test]
+    public function unknown_repeated_or_too_many_tags_and_a_long_comment_are_a_400(): void
+    {
+        $passenger = $this->actAs($this->makePassenger());
+        $ride = $this->rideAcceptedBy($this->makeRider(), $passenger, 'completed');
+
+        foreach ([
+            ['stars' => 2, 'tags' => ['drunk']],
+            ['stars' => 2, 'tags' => ['late', 'late']],
+            ['stars' => 2, 'tags' => 'late'],
+            ['stars' => 2, 'tags' => ['late', 'rude', 'no_helmet', 'overcharged', 'unsafe_riding', 'late']],
+        ] as $body) {
+            $this->postJson(self::API.'/rides/'.$ride->id.'/rate', $body)->assertStatus(400)->assertJsonStructure(['errors']);
+        }
+        $this->postJson(self::API.'/rides/'.$ride->id.'/rate', ['stars' => 2, 'comment' => str_repeat('x', 501)])
+            ->assertStatus(400)->assertJsonStructure(['errors' => ['comment']]);
+        $this->assertSame(0, BodaRating::count());
+
+        $this->postJson(self::API.'/rides/'.$ride->id.'/rate', ['stars' => 1, 'tags' => BodaRating::PASSENGER_TAGS, 'comment' => str_repeat('x', 500)])
+            ->assertStatus(201)->assertJsonPath('rating.tags', BodaRating::PASSENGER_TAGS);
+    }
+
+    #[Test]
+    public function the_riders_rating_response_has_no_tags(): void
+    {
+        $rider = $this->makeRider();
+        $ride = $this->rideAcceptedBy($rider, $this->makePassenger(), 'completed');
+        $this->actAs($rider->user);
+
+        $res = $this->postJson(self::API.'/rider/rides/'.$ride->id.'/rate', ['stars' => 2])->assertStatus(201);
+        $this->assertSame(['ride_id', 'rater', 'stars', 'comment', 'created_at'], array_keys($res->json('rating')));
+        $this->assertNull(BodaRating::sole()->tags);
+    }
+
+    // ---- history: rating and reports ----
+
+    #[Test]
+    public function a_completed_ride_in_history_keeps_the_rider_card_and_carries_my_rating_and_reports(): void
+    {
+        $passenger = $this->makePassenger();
+        $rider = $this->makeRider();
+        $this->onlineNearPickup($rider, 0.3);
+        $rated = $this->rideAcceptedBy($rider, $passenger, 'completed');
+        $unrated = $this->rideAcceptedBy($rider, $passenger, 'completed');
+        BodaRating::create(['brand' => 'testing', 'ride_id' => $rated->id, 'rater' => BodaRating::PASSENGER, 'stars' => 2, 'comment' => 'Late', 'tags' => ['late']]);
+        BodaRating::create(['brand' => 'testing', 'ride_id' => $rated->id, 'rater' => BodaRating::RIDER, 'stars' => 5]);
+        $report = BodaRideReport::create(['brand' => 'testing', 'ride_id' => $rated->id, 'reporter_id' => $passenger->id, 'reason' => 'lost_item', 'note' => 'Umbrella', 'status' => 'in_review']);
+        $this->actAs($passenger);
+
+        $rides = collect($this->getJson(self::API.'/rides')->assertOk()->json('rides'))->keyBy('id');
+
+        $card = $rides[$rated->id]['rider'];
+        $this->assertSame([$rider->id, $rider->plate, ['make' => 'Honda', 'model' => 'Ace 125', 'color' => 'Red']], [$card['id'], $card['plate'], $card['bike']]);
+        $this->assertNotNull($card['name']);
+        foreach (['phone', 'latitude', 'longitude', 'heading', 'recorded_at', 'distance_to_pickup_km', 'minutes_to_pickup'] as $gone) {
+            $this->assertNull($card[$gone], $gone);
+        }
+        $this->assertSame(['stars' => 2, 'tags' => ['late'], 'comment' => 'Late'], $rides[$rated->id]['rating']);
+        $this->assertSame([['id' => (int) $report->id, 'reason' => 'lost_item', 'status' => 'in_review']], $rides[$rated->id]['reports']);
+        $this->assertNull($rides[$unrated->id]['rating']);
+        $this->assertSame([], $rides[$unrated->id]['reports']);
+    }
+
+    #[Test]
+    public function an_open_ride_carries_no_rating_or_reports_and_asks_nothing_for_them(): void
+    {
+        $passenger = $this->makePassenger();
+        $this->rideAcceptedBy($this->riderNearPickup(0.3), $passenger, 'in_progress');
+        $this->actAs($passenger);
+
+        DB::enableQueryLog();
+        $res = $this->getJson(self::API.'/rides/current')->assertOk()->assertJsonPath('ride.rating', null)->assertJsonPath('ride.reports', []);
+        $sql = implode("\n", array_column(DB::getQueryLog(), 'query'));
+        $this->assertStringNotContainsString('boda_ratings', $sql);
+        $this->assertStringNotContainsString('boda_ride_reports', $sql);
+        $this->assertArrayHasKey('rating', $res->json('ride'));
+    }
+
+    #[Test]
+    public function history_pages_cost_the_same_queries_for_two_rides_or_twenty(): void
+    {
+        $count = function (int $n): int {
+            $passenger = $this->makePassenger();
+            $rider = $this->makeRider();
+            for ($i = 0; $i < $n; $i++) {
+                $ride = $this->rideAcceptedBy($rider, $passenger, 'completed');
+                BodaRating::create(['brand' => 'testing', 'ride_id' => $ride->id, 'rater' => BodaRating::PASSENGER, 'stars' => 3, 'tags' => ['rude']]);
+                BodaRideReport::create(['brand' => 'testing', 'ride_id' => $ride->id, 'reporter_id' => $passenger->id, 'reason' => 'other', 'status' => 'open']);
+            }
+            $this->actAs($passenger);
+            DB::flushQueryLog();
+            DB::enableQueryLog();
+            $this->getJson(self::API.'/rides')->assertOk()->assertJsonCount($n, 'rides');
+            $q = count(DB::getQueryLog());
+            DB::disableQueryLog();
+
+            return $q;
+        };
+
+        $this->assertSame($count(2), $count(20));
+    }
+
     // ---- auth ----
 
     #[Test]
@@ -559,6 +699,7 @@ final class PassengerApiTest extends QueueTestCase
         $this->postJson(self::API.'/rides', $this->trip())->assertUnauthorized();
         $this->postJson(self::API.'/rides/'.$ride->id.'/cancel')->assertUnauthorized();
         $this->postJson(self::API.'/rides/'.$ride->id.'/rate', ['stars' => 5])->assertUnauthorized();
+        $this->postJson(self::API.'/rides/'.$ride->id.'/reports', ['reason' => 'other'])->assertUnauthorized();
         $this->postJson('/api/auth/boda/rides', $this->trip(), ['Idempotency-Key' => 'anon-1'])->assertUnauthorized();
 
         $this->assertSame(1, BodaRide::count());

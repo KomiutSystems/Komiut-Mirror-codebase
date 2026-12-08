@@ -109,7 +109,7 @@ final class BodaAdminView
     }
 
     /**
-     * Rides with their passengers and riders, two queries for the lot.
+     * Rides with their passengers, riders, open SOS and unresolved reports: a fixed number of queries for the lot.
      *
      * @param  iterable<BodaRide>  $rides
      * @return list<array<string, mixed>>
@@ -122,8 +122,16 @@ final class BodaAdminView
             $rides->pluck('passenger_id')->all(),
             array_map(fn (BodaRider $r): int => (int) $r->user_id, array_values($riders)),
         ));
+        $ids = $rides->pluck('id')->map(fn ($id): int => (int) $id)->unique()->values()->all();
+        $sos = $ids === [] ? [] : array_flip(DB::table('boda_ride_sos')->whereIn('ride_id', $ids)->where('status', 'open')
+            ->distinct()->pluck('ride_id')->map(fn ($id): int => (int) $id)->all());
+        $reports = $ids === [] ? [] : DB::table('boda_ride_reports')->whereIn('ride_id', $ids)->where('status', '<>', 'resolved')
+            ->groupBy('ride_id')->selectRaw('ride_id, count(*) as n')->pluck('n', 'ride_id')->all();
 
-        return $rides->map(fn (BodaRide $r): array => self::ride($r, $users, $riders))->values()->all();
+        return $rides->map(fn (BodaRide $r): array => self::ride($r, $users, $riders) + [
+            'sos_open' => isset($sos[(int) $r->id]),
+            'reports_open' => (int) ($reports[(int) $r->id] ?? 0),
+        ])->values()->all();
     }
 
     /** @return array<string, mixed> */

@@ -6,6 +6,8 @@ namespace Tests\Feature\Routing;
 
 use App\Enums\Boda\ApplicationStatus;
 use App\Enums\Boda\ItemState;
+use App\Models\Boda\BodaRating;
+use App\Models\Boda\BodaRideReport;
 use App\Services\Boda\Onboarding\ApplicantTokens;
 use App\Services\Boda\Onboarding\Applications;
 use Illuminate\Support\Facades\Http;
@@ -13,11 +15,13 @@ use Illuminate\Testing\TestResponse;
 use Laravel\Sanctum\Sanctum;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Boda\BodaFixtures;
+use Tests\Feature\Boda\SafetyFixtures;
 use Tests\Feature\Queues\QueueTestCase;
 
 final class ApiShapeTest extends QueueTestCase
 {
     use BodaFixtures;
+    use SafetyFixtures;
 
     private const API = '/api/v1/auth/boda';
 
@@ -57,6 +61,9 @@ final class ApiShapeTest extends QueueTestCase
         ],
         'PS1' => [
             'passenger_ride' => ['ride.rider.minutes_to_pickup'],
+        ],
+        'PS3' => [
+            'passenger_ride' => ['ride.rating', 'ride.reports'],
         ],
     ];
 
@@ -335,6 +342,180 @@ final class ApiShapeTest extends QueueTestCase
 
         // Request, offer, accept, arrive, start, polls and pings: still only the quote's route.
         Http::assertSentCount(1);
+
+        // Share, SOS and the public track: only the SMS provider is called, never the router.
+        $smsUrl = 'https://api.blessedtexts.com/api/sms/v1/sendsms';
+        config(['services.blessedtexts.key' => 'k', 'services.blessedtexts.sender_id' => 'KOMIUT', 'services.blessedtexts.url' => $smsUrl]);
+        Http::fake([$smsUrl => Http::response([['status_code' => '1000']])]);
+        $this->contact($passenger, 'Mama', '254711000001');
+        Sanctum::actingAs($passenger);
+        $url = (string) $this->postJson(self::API.'/rides/'.$ride->id.'/share')->assertOk()->json('share.url');
+        $this->postJson(self::API.'/rides/'.$ride->id.'/sos', ['latitude' => $this->pickupLat, 'longitude' => $this->pickupLng])->assertOk();
+        $this->getJson('/api/boda/track/'.substr($url, -43))->assertOk()->assertJsonPath('track.status', 'live');
+        $this->assertNoRouterCall();
+        Http::assertSentCount(2);
+        Http::assertSent(fn ($request): bool => $request->url() === $smsUrl);
+    }
+
+    // ---- frozen keys for the passenger-safety endpoints (PS3) ----
+
+    #[Test]
+    public function passenger_contacts_have_frozen_keys(): void
+    {
+        $this->fakeSms();
+        $passenger = $this->makePassenger();
+        $this->contact($passenger, 'Mama', '254711000001');
+        Sanctum::actingAs($passenger);
+
+        $this->assertSnapshot('passenger_contacts', $this->getJson(self::API.'/passenger/contacts')->assertOk()->assertJsonCount(1, 'contacts'));
+        $this->assertNoRouterCall();
+    }
+
+    #[Test]
+    public function an_added_passenger_contact_has_frozen_keys(): void
+    {
+        $this->fakeSms();
+        Sanctum::actingAs($this->makePassenger());
+
+        $this->assertSnapshot('passenger_contact', $this->postJson(self::API.'/passenger/contacts', ['name' => 'Mama', 'phone' => '0711000001'])->assertCreated());
+        $this->assertNoRouterCall();
+    }
+
+    #[Test]
+    public function rider_contacts_have_frozen_keys(): void
+    {
+        $this->fakeSms();
+        $rider = $this->makeRider();
+        $this->contact($rider->user, 'Mama', '254711000001');
+        Sanctum::actingAs($rider->user);
+
+        $this->assertSnapshot('rider_contacts', $this->getJson(self::API.'/rider/contacts')->assertOk()->assertJsonCount(1, 'contacts'));
+        $this->assertNoRouterCall();
+    }
+
+    #[Test]
+    public function a_passenger_share_has_frozen_keys(): void
+    {
+        $this->fakeSms();
+        [$passenger, , $ride] = $this->world('accepted');
+        $this->contact($passenger, 'Mama', '254711000001');
+        Sanctum::actingAs($passenger);
+
+        $res = $this->postJson(self::API.'/rides/'.$ride->id.'/share')->assertOk()->assertJsonCount(1, 'share.texted')->assertJsonCount(0, 'share.failed');
+        $this->assertSnapshot('ride_share', $res);
+        $this->assertNoRouterCall();
+    }
+
+    #[Test]
+    public function a_rider_share_has_frozen_keys(): void
+    {
+        $this->fakeSms();
+        [, $rider, $ride] = $this->world('accepted');
+        $this->contact($rider->user, 'Mama', '254711000001');
+        Sanctum::actingAs($rider->user);
+
+        $res = $this->postJson(self::API.'/rider/rides/'.$ride->id.'/share')->assertOk()->assertJsonCount(1, 'share.texted')->assertJsonCount(0, 'share.failed');
+        $this->assertSnapshot('rider_ride_share', $res);
+        $this->assertNoRouterCall();
+    }
+
+    #[Test]
+    public function a_passenger_sos_has_frozen_keys(): void
+    {
+        $this->fakeSms();
+        [$passenger, , $ride] = $this->world('in_progress');
+        $this->contact($passenger, 'Mama', '254711000001');
+        Sanctum::actingAs($passenger);
+
+        $res = $this->postJson(self::API.'/rides/'.$ride->id.'/sos', ['latitude' => -1.28, 'longitude' => 36.82])
+            ->assertOk()->assertJsonCount(1, 'sos.texted')->assertJsonCount(0, 'sos.failed');
+        $this->assertSnapshot('ride_sos', $res);
+        $this->assertNoRouterCall();
+    }
+
+    #[Test]
+    public function a_rider_sos_has_frozen_keys(): void
+    {
+        $this->fakeSms();
+        [, $rider, $ride] = $this->world('in_progress');
+        $this->contact($rider->user, 'Mama', '254711000001');
+        Sanctum::actingAs($rider->user);
+
+        $res = $this->postJson(self::API.'/rider/rides/'.$ride->id.'/sos', ['latitude' => -1.28, 'longitude' => 36.82])
+            ->assertOk()->assertJsonCount(1, 'sos.texted')->assertJsonCount(0, 'sos.failed');
+        $this->assertSnapshot('rider_ride_sos', $res);
+        $this->assertNoRouterCall();
+    }
+
+    #[Test]
+    public function a_live_track_has_frozen_keys(): void
+    {
+        $this->fakeSms();
+        [$passenger, $rider, $ride] = $this->world('accepted');
+        $this->onlineAt($rider, -1.28, 36.82);
+        Sanctum::actingAs($passenger);
+        $url = (string) $this->postJson(self::API.'/rides/'.$ride->id.'/share')->assertOk()->json('share.url');
+
+        $res = $this->getJson('/api/boda/track/'.substr($url, -43))->assertOk()->assertJsonPath('track.status', 'live');
+        $this->assertNotNull($res->json('track.position'));
+        $this->assertSnapshot('track_live', $res);
+        $this->assertNoRouterCall();
+    }
+
+    #[Test]
+    public function an_ended_track_has_frozen_keys(): void
+    {
+        $this->fakeSms();
+        [$passenger, , $ride] = $this->world('in_progress');
+        Sanctum::actingAs($passenger);
+        $url = (string) $this->postJson(self::API.'/rides/'.$ride->id.'/share')->assertOk()->json('share.url');
+        $ride->forceFill(['status' => 'completed', 'completed_at' => now()])->save();
+
+        $this->assertSnapshot('track_ended', $this->getJson('/api/boda/track/'.substr($url, -43))->assertOk()->assertJsonPath('track.status', 'ended'));
+        $this->assertNoRouterCall();
+    }
+
+    #[Test]
+    public function a_ride_report_has_frozen_keys(): void
+    {
+        $this->fakeSms();
+        [$passenger, , $ride] = $this->world('completed');
+        Sanctum::actingAs($passenger);
+
+        $this->assertSnapshot('ride_report', $this->postJson(self::API.'/rides/'.$ride->id.'/reports', ['reason' => 'lost_item', 'note' => 'Umbrella'])->assertCreated());
+        $this->assertNoRouterCall();
+    }
+
+    #[Test]
+    public function a_passenger_rating_with_tags_has_frozen_keys(): void
+    {
+        $this->fakeSms();
+        [$passenger, , $ride] = $this->world('completed');
+        Sanctum::actingAs($passenger);
+
+        $res = $this->postJson(self::API.'/rides/'.$ride->id.'/rate', ['stars' => 3, 'tags' => ['late']])->assertCreated()->assertJsonPath('rating.tags', ['late']);
+        $this->assertSnapshot('passenger_rating', $res);
+        $this->assertNoRouterCall();
+    }
+
+    #[Test]
+    public function the_passenger_history_has_frozen_keys_with_rating_and_reports(): void
+    {
+        $this->fakeSms();
+        [$passenger, , $ride] = $this->world('completed');
+        BodaRating::create(['brand' => 'testing', 'ride_id' => $ride->id, 'rater' => BodaRating::PASSENGER, 'stars' => 2, 'comment' => 'Late', 'tags' => ['late']]);
+        BodaRideReport::create(['brand' => 'testing', 'ride_id' => $ride->id, 'reporter_id' => $passenger->id, 'reason' => 'other', 'status' => 'open']);
+        Sanctum::actingAs($passenger);
+
+        $res = $this->getJson(self::API.'/rides')->assertOk()->assertJsonCount(1, 'rides')
+            ->assertJsonCount(1, 'rides.0.rating.tags')->assertJsonCount(1, 'rides.0.reports');
+        $this->assertSnapshot('passenger_rides', $res);
+        $this->assertNoRouterCall();
+    }
+
+    private function assertNoRouterCall(): void
+    {
+        Http::assertNotSent(fn ($request): bool => str_contains($request->url(), 'osrm.test'));
     }
 
     private function assertSnapshot(string $name, TestResponse $response): void

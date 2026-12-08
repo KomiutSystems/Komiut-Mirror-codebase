@@ -19,6 +19,8 @@ Route::post('boda/rides/{ride}/cancel', [PassengerRidesController::class, 'cance
     ->middleware(['auth:sanctum', 'user_status_api', 'idempotent'])->whereNumber('ride');
 Route::post('boda/rides/{ride}/rate', [PassengerRidesController::class, 'rate'])
     ->middleware(['auth:sanctum', 'user_status_api', 'idempotent'])->whereNumber('ride');
+Route::post('boda/rides/{ride}/reports', [PassengerRidesController::class, 'report'])
+    ->middleware(['auth:sanctum', 'user_status_api', 'throttle:10,1,boda-report', 'idempotent'])->whereNumber('ride');
 
 // Safety: emergency contacts (one list per user, shared with boda/rider/contacts), trip share and SOS.
 Route::get('boda/passenger/contacts', [SafetyContactsController::class, 'index'])->middleware('auth:sanctum')->defaults('side', 'passenger');

@@ -8,6 +8,7 @@ use App\Enums\Boda\RiderStatus;
 use App\Enums\Boda\RideStatus;
 use App\Http\Controllers\Concerns\PaginatesResults;
 use App\Http\Controllers\Controller;
+use App\Models\Boda\BodaRating;
 use App\Models\Boda\BodaRide;
 use App\Models\Boda\BodaRider;
 use App\Models\User;
@@ -85,13 +86,14 @@ class RidersController extends Controller
      * One rider
      *
      * Profile with the KYC fields (licence, national ID), presence, ledger
-     * balance, today's takings and the last 10 rides.
+     * balance, today's takings, the last 10 rides and how often passengers
+     * ticked each rating tag on this rider.
      *
      * @authenticated
      *
      * @urlParam id integer required Example: 4
      *
-     * @response {"rider": {"id": 4, "plate": "KMC001A", "status": "approved", "licence_number": "DL1234", "national_id": "*****001", "approved_by": 1, "presence": {"online": true, "fresh": true, "latitude": -1.2864, "longitude": 36.825, "heading": 90, "recorded_at": "2026-12-03T10:00:00+00:00"}, "balance": -45.0, "today": {"rides": 2, "gross": 400.0, "commission": 60.0, "net": 340.0}, "open_ride_id": null, "recent_rides": []}}
+     * @response {"rider": {"id": 4, "plate": "KMC001A", "status": "approved", "licence_number": "DL1234", "national_id": "*****001", "approved_by": 1, "presence": {"online": true, "fresh": true, "latitude": -1.2864, "longitude": 36.825, "heading": 90, "recorded_at": "2026-12-03T10:00:00+00:00"}, "balance": -45.0, "today": {"rides": 2, "gross": 400.0, "commission": 60.0, "net": 340.0}, "open_ride_id": null, "recent_rides": [], "rating_tags": {"unsafe_riding": 0, "no_helmet": 1, "overcharged": 0, "rude": 0, "late": 2}}}
      * @response 404 {"error": "That rider was not found.", "reason": "not_found"}
      */
     public function show(int $id): JsonResponse
@@ -287,7 +289,26 @@ class RidersController extends Controller
             'today' => $ledger->today((int) $rider->id),
             'open_ride_id' => $this->openRideId($rider),
             'recent_rides' => BodaAdminView::rides($recent),
+            'rating_tags' => $this->ratingTags((int) $rider->id),
         ];
+    }
+
+    /** @return array<string, int> every passenger tag, zero-filled */
+    private function ratingTags(int $riderId): array
+    {
+        $counts = collect(DB::select(
+            "SELECT t.tag, count(*) AS n FROM boda_ratings r JOIN boda_rides d ON d.id = r.ride_id
+             CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.tags) = 'array' THEN r.tags ELSE '[]'::jsonb END) AS t(tag)
+             WHERE d.rider_id = ? AND r.rater = ? AND r.tags IS NOT NULL GROUP BY t.tag",
+            [$riderId, BodaRating::PASSENGER],
+        ))->pluck('n', 'tag');
+
+        $out = [];
+        foreach (BodaRating::PASSENGER_TAGS as $tag) {
+            $out[$tag] = (int) ($counts[$tag] ?? 0);
+        }
+
+        return $out;
     }
 
     /** The ID number is KYC: in full (and audited) only for Review Boda, else its last 3 digits. */

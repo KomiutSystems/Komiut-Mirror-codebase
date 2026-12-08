@@ -9,10 +9,12 @@ use App\Enums\Boda\RideStatus;
 use App\Http\Controllers\Controller;
 use App\Models\Boda\BodaRating;
 use App\Models\Boda\BodaRide;
+use App\Models\Boda\BodaRideReport;
 use App\Services\Boda\Dispatcher;
 use App\Services\Boda\Presence;
 use App\Services\Boda\Pricing;
 use App\Services\Boda\Ratings;
+use App\Services\Boda\RideReports;
 use App\Services\Boda\RideView;
 use App\Services\Boda\Tariffs;
 use App\Services\Geo\GeoDistance;
@@ -202,7 +204,7 @@ class PassengerRidesController extends Controller
         }
 
         $page = BodaRide::where('passenger_id', auth()->id())
-            ->with(['rider.user', 'rider.presence'])
+            ->with(['rider.user', 'rider.presence', 'passengerRating', 'passengerReports'])
             ->orderByDesc('id')
             ->paginate(self::PER_PAGE);
 
@@ -276,8 +278,10 @@ class PassengerRidesController extends Controller
      *
      * @bodyParam stars integer required 1 to 5. Example: 5
      * @bodyParam comment string Example: Careful rider, had a spare helmet.
+     * @bodyParam tags string[] Only below 4 stars: unsafe_riding, no_helmet, overcharged, rude, late. Example: ["late"]
      *
-     * @response 201 {"rating": {"ride_id": 12, "rater": "passenger", "stars": 5, "comment": "Careful rider, had a spare helmet.", "created_at": "2026-12-03T10:20:00+03:00"}}
+     * @response 201 {"rating": {"ride_id": 12, "rater": "passenger", "stars": 5, "comment": "Careful rider, had a spare helmet.", "created_at": "2026-12-03T10:20:00+03:00", "tags": []}}
+     * @response 422 {"error": "Tags are only for ratings below 4 stars.", "reason": "tags_not_allowed"}
      * @response 409 {"error": "You can rate a ride once it is completed.", "reason": "ride_not_completed"}
      * @response 409 {"error": "You have already rated this ride.", "reason": "already_rated"}
      */
@@ -291,13 +295,61 @@ class PassengerRidesController extends Controller
         $v = Validator::make($request->all(), [
             'stars' => 'required|integer|between:1,5',
             'comment' => 'nullable|string|max:500',
+            'tags' => 'nullable|array|max:5',
+            'tags.*' => 'string|distinct|in:'.implode(',', BodaRating::PASSENGER_TAGS),
         ]);
         if ($v->fails()) {
             return response()->json(['errors' => $v->messages()], 400);
         }
 
+        $stars = (int) $request->input('stars');
+        $tags = array_values((array) ($request->input('tags') ?? []));
+        if ($tags !== [] && $stars >= 4) {
+            return response()->json(['error' => 'Tags are only for ratings below 4 stars.', 'reason' => 'tags_not_allowed'], 422);
+        }
+
         $comment = $request->input('comment');
-        $r = $this->ratings->rate($found, BodaRating::PASSENGER, (int) $request->input('stars'), is_string($comment) ? $comment : null);
+        $r = $this->ratings->rate($found, BodaRating::PASSENGER, $stars, is_string($comment) ? $comment : null, $tags);
+
+        return response()->json($r->body, $r->status);
+    }
+
+    /**
+     * Report a problem
+     *
+     * On my own ride, once it has ended and up to 7 days after. One open report
+     * per reason per ride: a repeat returns the same report, its note unchanged.
+     *
+     * @authenticated
+     *
+     * @urlParam ride integer required Example: 12
+     *
+     * @bodyParam reason string required paid_more_than_fare, unsafe, lost_item or other. Example: lost_item
+     * @bodyParam note string Up to 200 characters. Example: Left a blue umbrella on the bike.
+     *
+     * @response 201 {"report": {"id": 3, "ride_id": 12, "reason": "lost_item", "note": "Left a blue umbrella on the bike.", "status": "open", "created_at": "2026-12-03T07:30:00+00:00"}}
+     * @response 409 {"error": "You can report a ride once it has ended.", "reason": "ride_not_ended", "status": "in_progress"}
+     * @response 409 {"error": "This ride never had a rider.", "reason": "not_reportable", "status": "no_rider"}
+     * @response 409 {"error": "Reports can be made up to 7 days after a ride.", "reason": "report_window_closed"}
+     * @response 404 {"error": "That ride was not found.", "reason": "not_found"}
+     */
+    public function report(Request $request, RideReports $reports, string $ride): JsonResponse
+    {
+        $found = $this->own($ride);
+        if ($found === null) {
+            return $this->notFound();
+        }
+
+        $v = Validator::make($request->all(), [
+            'reason' => 'required|string|in:'.implode(',', BodaRideReport::REASONS),
+            'note' => 'nullable|string|max:200',
+        ]);
+        if ($v->fails()) {
+            return response()->json(['errors' => $v->messages()], 400);
+        }
+
+        $note = $request->input('note');
+        $r = $reports->report($found, $request->user(), (string) $request->input('reason'), is_string($note) ? $note : null);
 
         return response()->json($r->body, $r->status);
     }

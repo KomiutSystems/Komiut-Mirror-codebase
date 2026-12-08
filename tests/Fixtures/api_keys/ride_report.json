@@ -1,0 +1,9 @@
+[
+    "report",
+    "report.created_at",
+    "report.id",
+    "report.note",
+    "report.reason",
+    "report.ride_id",
+    "report.status"
+]

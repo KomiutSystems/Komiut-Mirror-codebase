@@ -1,0 +1,10 @@
+[
+    "rating",
+    "rating.comment",
+    "rating.created_at",
+    "rating.rater",
+    "rating.ride_id",
+    "rating.stars",
+    "rating.tags",
+    "rating.tags.0"
+]
