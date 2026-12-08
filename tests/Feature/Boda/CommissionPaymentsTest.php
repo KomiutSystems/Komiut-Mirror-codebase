@@ -409,6 +409,27 @@ final class CommissionPaymentsTest extends QueueTestCase
     }
 
     #[Test]
+    public function a_callback_reads_its_json_body_never_the_query(): void
+    {
+        $rider = $this->makeRider();
+        $this->owe($rider, 50);
+        $p = BodaCommissionPayment::findOrFail($this->pay($rider, 50)->json('payment.id'));
+        $url = '/api/boda/commission/payments/'.$p->callback_nonce.'/callback';
+
+        // Another tenant's balance result relayed to this URL, the STK verdict only in the query.
+        foreach (['0', '1032'] as $code) {
+            $this->postJson($url.'?'.http_build_query(['Body' => ['stkCallback' => [
+                'CheckoutRequestID' => $p->rail_reference, 'ResultCode' => $code,
+                'CallbackMetadata' => ['Item' => [['Name' => 'MpesaReceiptNumber', 'Value' => 'TL4QUERY'.$code]]],
+            ]]]), ['Result' => ['ResultType' => 0, 'ResultCode' => 0, 'TransactionID' => 'SKL0000000']])->assertOk();
+        }
+
+        $this->assertSame('pending', $p->refresh()->status);
+        $this->assertNull($p->mpesa_receipt);
+        $this->assertSame(0, BodaRiderLedgerEntry::where('kind', 'commission_payment')->count());
+    }
+
+    #[Test]
     public function one_receipt_settles_one_payment(): void
     {
         $rider = $this->makeRider();

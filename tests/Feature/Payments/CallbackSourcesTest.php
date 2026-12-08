@@ -231,6 +231,28 @@ final class CallbackSourcesTest extends QueueTestCase
     }
 
     #[Test]
+    public function a_query_string_neither_makes_junk_a_payment_nor_signs_a_post_in(): void
+    {
+        $ip = '196.201.215.9';
+        $this->postFrom($ip, '/api/confirmation/16?TransID=QUERYPAY01', ['hello' => 'world'])->assertForbidden();
+        $this->assertSame(0, RateLimiter::attempts('callback-refused:pay:safaricom:'.$ip), 'a query TransID is not a payment');
+        $this->assertSame(1, RateLimiter::attempts('callback-refused:junk:safaricom:'.$ip));
+
+        $body = $this->ncbaBody('NCBAQSIGN1');
+        unset($body['Username'], $body['Password']);
+        $this->postFrom('41.90.12.7', '/api/rest/mpesa/confirmation_new?Username=ncbauser&Password=ncbapass', $body)->assertForbidden();
+        $this->assertFalse(RefusedCallback::latest('id')->first()->credentials_ok, 'credentials in the query sign nothing in');
+
+        $form = $this->ncbaBody('NCBAFSIGN1');
+        $this->withServerVariables(['REMOTE_ADDR' => '41.90.12.7'])
+            ->call('POST', '/api/rest/mpesa/confirmation_new', $form, [], [], ['CONTENT_TYPE' => 'application/x-www-form-urlencoded'], http_build_query($form))
+            ->assertForbidden();
+        $kept = RefusedCallback::latest('id')->first();
+        $this->assertTrue($kept->credentials_ok, 'a form body still signs in');
+        $this->assertStringNotContainsString('ncbapass', (string) $kept->body);
+    }
+
+    #[Test]
     public function a_replay_that_records_nothing_is_not_marked_done_and_can_be_retried(): void
     {
         $this->busOn('880100');

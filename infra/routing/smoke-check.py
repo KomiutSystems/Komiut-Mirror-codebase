@@ -50,8 +50,8 @@ def load_pairs(path):
                 raise CheckFailed("CSV contains identical endpoints")
             expected = None if not row["expected_km"].strip() else number(float(row["expected_km"]), "expected_km", positive=True)
             pairs.append((name, start, end, expected))
-    if len(pairs) != 10:
-        raise CheckFailed("CSV must contain exactly ten route pairs")
+    if len(pairs) < 10:
+        raise CheckFailed("CSV must contain at least ten route pairs")
     return pairs
 
 
@@ -97,33 +97,42 @@ def request(base, service, coordinates, query):
     return body, elapsed
 
 
-def route(body):
-    routes = body.get("routes")
-    if not isinstance(routes, list) or not routes or not isinstance(routes[0], dict):
+def routes(body):
+    found = body.get("routes")
+    if not isinstance(found, list) or not found or not all(isinstance(r, dict) for r in found):
         raise CheckFailed("missing route")
-    result = routes[0]
-    number(result.get("distance"), "route distance", positive=True)
-    number(result.get("duration"), "route duration")
-    return result
+    for result in found:
+        number(result.get("distance"), "route distance", positive=True)
+        number(result.get("duration"), "route duration")
+    return found
+
+
+# The app's own query (OsrmRouter::route): it prices the shortest alternative.
+APP_ROUTE = {"overview": "full", "geometries": "polyline", "steps": "false", "alternatives": "true", "generate_hints": "false"}
+APP_TIMEOUT_S = 0.5
 
 
 def check_pair(base, pair):
     _, start, end, expected = pair
-    body, _ = request(base, "route", [start, end], {"overview": "false", "steps": "false", "alternatives": "false"})
-    km = route(body)["distance"] / 1000
+    body, elapsed = request(base, "route", [start, end], APP_ROUTE)
+    found = routes(body)
+    km = min(r["distance"] for r in found) / 1000
+    fastest = found[0]["distance"] / 1000
+    if elapsed >= APP_TIMEOUT_S / 2:
+        raise CheckFailed(f"route took {elapsed * 1000:.0f} ms, over half the app's {APP_TIMEOUT_S * 1000:.0f} ms timeout")
     ratio = km / haversine_km(start, end)
     if not 1 <= ratio <= 2:
         raise CheckFailed(f"distance ratio {ratio:.3f} is outside [1, 2]")
     if expected is not None and not expected * 0.85 <= km <= expected * 1.15:
         raise CheckFailed(f"{km:.3f} km is outside expected {expected:.3f} km +/-15%")
     baseline = "unset" if expected is None else f"{expected:.3f} km"
-    return f"distance={km:.3f} km ratio={ratio:.3f} expected={baseline}"
+    return f"distance={km:.3f} km (fastest {fastest:.3f}, {len(found)} roads) ratio={ratio:.3f} expected={baseline} {elapsed * 1000:.0f} ms"
 
 
 def check_expressway(base):
-    body, _ = request(base, "route", [(-1.2676, 36.8108), (-1.3192, 36.9278)], {"overview": "false", "steps": "true", "alternatives": "false"})
-    legs = route(body).get("legs")
-    if not isinstance(legs, list) or not legs:
+    body, _ = request(base, "route", [(-1.2676, 36.8108), (-1.3192, 36.9278)], {"overview": "false", "steps": "true", "alternatives": "true"})
+    legs = [leg for r in routes(body) for leg in (r.get("legs") or [None])]
+    if not legs or None in legs:
         raise CheckFailed("missing route legs")
     count = 0
     for leg in legs:

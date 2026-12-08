@@ -6,12 +6,15 @@ namespace Tests\Feature\Wallet;
 
 use App\Enums\WalletEntryKind;
 use App\Models\Mpesa;
+use App\Models\PlatformNotification;
 use App\Models\User;
 use App\Models\Wallet;
 use App\Models\WalletTransaction;
 use App\Services\Wallet\WalletAccountNumber;
 use App\Services\Wallet\WalletFloat;
 use App\Services\Wallet\WalletService;
+use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Facades\Event;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Feature\Queues\QueueTestCase;
 
@@ -259,11 +262,26 @@ final class WalletConfirmationTrustTest extends QueueTestCase
     public function c2b_fields_in_a_query_string_never_credit(): void
     {
         // Safaricom relays any Daraja tenant's callback to the URL it chose, query string kept: only the JSON body counts.
+        $lines = [];
+        Event::listen(MessageLogged::class, function (MessageLogged $m) use (&$lines): void {
+            $lines[] = $m->message.' '.json_encode($m->context);
+        });
         $this->provisionFloat();
         [$user, $accountNo] = $this->passengerWithAccount();
         $url = '/api/wallet/c2b/'.self::SECRET.'/confirmation';
         $this->postJson($url.'?'.http_build_query($this->confirmation($accountNo)), ['Result' => ['ResultType' => 0, 'ResultCode' => 0]])->assertOk();
-        $this->postJson($url.'?x=1', $this->confirmation($accountNo))->assertOk();
+        $this->postJson($url.'?x=1', $body = $this->confirmation($accountNo))->assertOk();
         $this->assertSame(0, $this->balance($user));
+
+        // The refused real body is surfaced by TransID, never by payer.
+        $alert = PlatformNotification::where('event', 'payment.confirmation.refused_body')->sole();
+        $this->assertSame([$body['TransID']], $alert->data['sampleRefs']);
+        $this->assertStringNotContainsString((string) $body['MSISDN'], (string) json_encode($alert->toArray()));
+        $refusals = array_filter($lines, fn (string $l): bool => str_contains($l, 'not recorded'));
+        $this->assertCount(2, $refusals);
+        foreach ($refusals as $line) {
+            $this->assertStringNotContainsString((string) $body['MSISDN'], $line);
+            $this->assertStringNotContainsString('Attacker', $line);
+        }
     }
 }

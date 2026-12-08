@@ -8,6 +8,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Middleware\CallbackSourceAllowlist;
 use App\Services\Mpesa\C2bPaymentRecorder;
 use App\Services\Wallet\WalletFloat;
+use App\Support\Http\CallbackBody;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Log;
@@ -59,10 +60,7 @@ class WalletC2bConfirmationController extends Controller
             // probing, or the URL registered with Safaricom has drifted from
             // the configured secret -- and the second one is an outage worth
             // finding in the log.
-            Log::warning('wallet c2b: confirmation secret rejected', [
-                'ip' => $request->ip(),
-                'short_code' => $request->input('BusinessShortCode'),
-            ]);
+            Log::warning('wallet c2b: confirmation secret rejected', ['ip' => $request->ip()]);
 
             return $this->ack();
         }
@@ -83,7 +81,10 @@ class WalletC2bConfirmationController extends Controller
         $fields = (array) $request->json()->all();
         if ($request->getQueryString() !== null || ! is_scalar($fields['TransID'] ?? null) || ! is_scalar($fields['TransAmount'] ?? null)
             || ! is_scalar($fields['BusinessShortCode'] ?? null)) {
-            Log::warning('wallet c2b: post is not a C2B confirmation body, not recorded', ['ip' => $request->ip()]);
+            Log::warning('wallet c2b: post is not a C2B confirmation body, not recorded', [
+                'ip' => $request->ip(), 'query' => $request->getQueryString() !== null,
+            ] + CallbackBody::ids($fields));
+            CallbackBody::alertRefused($fields);
 
             return $this->ack();
         }

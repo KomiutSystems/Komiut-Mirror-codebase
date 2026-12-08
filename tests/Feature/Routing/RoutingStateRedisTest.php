@@ -81,6 +81,18 @@ final class RoutingStateRedisTest extends QueueTestCase
         $this->assertSame($value, json_decode(Redis::connection('boda')->get('routing:route:test'), true, 512, JSON_THROW_ON_ERROR));
         $this->assertNull($raw->command('boda_fast', 'GET', 'prod-prefix:routing:route:test'));
         $this->assertGreaterThan(590, $raw->command('boda_fast', 'TTL', 'routing:route:test'));
+        [$read, $json] = $state->routeEntry('routing:route:test');
+        $this->assertSame($value, $read);
+        $this->assertSame($value, $state->putRoute('routing:route:test', ['source' => 'estimate'], 120, null));
+        $this->assertSame($value, $state->putRoute('routing:route:test', ['source' => 'estimate'], 120, '{"other":1}'));
+        $this->assertNull($state->putRoute('routing:route:test', ['source' => 'estimate'], 120, $json));
+        $this->assertSame(['source' => 'estimate'], $state->cachedRoute('routing:route:test'));
+        $this->assertLessThanOrEqual(120, $raw->command('boda_fast', 'TTL', 'routing:route:test'));
+        $this->assertNull($state->putRoute('routing:route:absent', ['source' => 'estimate'], 120, null));
+        $this->assertSame(['source' => 'estimate'], $state->cachedRoute('routing:route:absent'));
+        $state->touchRoute('routing:route:absent', 50);
+        $this->assertLessThanOrEqual(50, $raw->command('boda_fast', 'TTL', 'routing:route:absent'));
+        $this->assertNull($raw->command('boda_fast', 'GET', 'prod-prefix:routing:route:absent'));
         $this->open($state);
         $this->assertFalse($state->acquire());
         $this->assertNotNull($raw->command('boda_fast', 'GET', 'routing:breaker:open'));
@@ -156,7 +168,8 @@ final class RoutingStateRedisTest extends QueueTestCase
         $from = new Point(-1.2864, 36.825);
         $to = new Point(-1.2676, 36.8108);
         for ($i = 0; $i < 4; $i++) {
-            $this->assertSame('estimate', $router->route($from, $to)->source);
+            // A new trip each time: a fallback is held for its own trip.
+            $this->assertSame('estimate', $router->route(new Point($from->lat - 0.001 * $i, $from->lng), $to)->source);
         }
         Http::assertSentCount(3);
         $this->travel(31)->seconds();
@@ -302,14 +315,17 @@ final class RoutingStateRedisTest extends QueueTestCase
     }
 
     #[Test]
-    public function failed_routes_never_cache_their_estimate(): void
+    public function a_failed_route_holds_its_estimate_for_two_minutes(): void
     {
         Http::fake(['osrm.test/*' => Http::response([], 503)]);
         $from = new Point(-1.2864, 36.825);
         $to = new Point(-1.2676, 36.8108);
         $this->assertSame('estimate', app(Router::class)->route($from, $to)->source);
         $key = sprintf('routing:route:%.4F,%.4F:%.4F,%.4F', $from->lat, $from->lng, $to->lat, $to->lng);
-        $this->assertNull(app(RoutingState::class)->cachedRoute($key));
+        $this->assertSame('estimate', app(RoutingState::class)->cachedRoute($key)['source']);
+        $ttl = $this->raw('TTL', $key);
+        $this->assertGreaterThan(100, $ttl);
+        $this->assertLessThanOrEqual(120, $ttl);
     }
 
     #[Test]

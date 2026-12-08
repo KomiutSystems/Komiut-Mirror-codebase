@@ -16,6 +16,8 @@ use App\Services\Boda\Ratings;
 use App\Services\Boda\RideView;
 use App\Services\Boda\Tariffs;
 use App\Services\Geo\GeoDistance;
+use App\Services\Routing\Point;
+use App\Services\Routing\Router;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Context;
@@ -48,6 +50,7 @@ class PassengerRidesController extends Controller
         private readonly Tariffs $tariffs,
         private readonly Presence $presence,
         private readonly Ratings $ratings,
+        private readonly Router $router,
     ) {}
 
     /**
@@ -64,7 +67,7 @@ class PassengerRidesController extends Controller
      * @queryParam dropoff_longitude number required Example: 36.8108
      * @queryParam class string Only `boda` for now. Example: boda
      *
-     * @response 200 {"fare": 200.0, "distance_km": 3.4, "duration_minutes": 10, "currency": "KES", "riders_nearby": 3, "class": "boda"}
+     * @response 200 {"fare": 200.0, "distance_km": 3.4, "duration_minutes": 10, "currency": "KES", "riders_nearby": 3, "class": "boda", "route": {"polyline": "_p~iF~ps|U_ulLnnqC", "distance_m": 3400, "duration_s": 557}}
      * @response 422 {"error": "Your pickup and drop-off are the same place.", "reason": "same_place"}
      */
     public function quote(Request $request): JsonResponse
@@ -87,13 +90,20 @@ class PassengerRidesController extends Controller
         }
 
         $class = RideClass::from((string) ($request->input('class') ?: RideClass::Boda->value));
-        $quote = $this->pricing->quote($pLat, $pLng, $dLat, $dLng, $brand, $class);
+        $route = $this->router->route(new Point($pLat, $pLng), new Point($dLat, $dLng), withGeometry: true);
+        $quote = $this->pricing->quote($pLat, $pLng, $dLat, $dLng, $brand, $class, $route);
         $tariff = $this->tariffs->for($brand, $class);
         $nearby = $this->presence->nearestAvailable($brand, $class, $pLat, $pLng, $tariff['search_radius_km'], self::NEARBY_CAP, [], (int) auth()->id());
 
         return response()->json($quote + [
             'riders_nearby' => count($nearby),
             'class' => $class->value,
+            // The road to draw; null when not routed by road (outside the area, router off or down, snap too far).
+            'route' => $route->source === 'road' && $route->polyline !== null ? [
+                'polyline' => $route->polyline,
+                'distance_m' => (int) round($route->distanceKm * 1000),
+                'duration_s' => $route->displaySeconds(),
+            ] : null,
         ]);
     }
 

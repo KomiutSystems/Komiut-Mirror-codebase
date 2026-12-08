@@ -128,6 +128,11 @@ return [
     | person has confirmed the sender is genuine (then add its address here).
     */
 
+    // The platform's own billing Paybill. Unset: the billing C2B receiver records nothing.
+    'billing' => [
+        'short_code' => env('BILLING_MPESA_SHORT_CODE'),
+    ],
+
     // Safaricom's published Daraja callback addresses. On 2026-11-25 every one
     // of the 282,000 C2B confirmations of the previous 7 days came from six of
     // them (196.201.214.200, .212.69, .212.138, .213.44, .212.129, .212.74).

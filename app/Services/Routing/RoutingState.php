@@ -36,6 +36,13 @@ final class RoutingState
         return {0, '', ''}
         LUA;
 
+    private const PUT_ROUTE = <<<'LUA'
+        local current = redis.call('GET', KEYS[1])
+        if current and current ~= ARGV[1] then return current end
+        redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+        return false
+        LUA;
+
     private const FAILURE = <<<'LUA'
         local open = redis.call('GET', KEYS[2])
         if ARGV[5] ~= '' then
@@ -179,15 +186,78 @@ final class RoutingState
     }
 
     /** @param array<string, mixed> $value */
-    public function cacheRoute(string $key, array $value): void
+    public function cacheRoute(string $key, array $value, ?int $seconds = null): void
     {
-        $this->safely(function () use ($key, $value): void {
-            $ttl = max(1, (int) config('routing.route_cache_seconds', 600));
+        $this->safely(function () use ($key, $value, $seconds): void {
+            $ttl = max(1, $seconds ?? (int) config('routing.route_cache_seconds', 600));
             $json = json_encode($value, JSON_THROW_ON_ERROR);
             if ($this->inMemory()) {
                 $this->put($key, $json, $ttl);
             } else {
                 $this->redis->command('boda_fast', 'SET', $key, $json, 'EX', $ttl);
+            }
+        });
+    }
+
+    /**
+     * The cached entry and its raw JSON, so a later putRoute() can tell whether it changed meanwhile.
+     *
+     * @return array{0: array<string, mixed>, 1: string}|null
+     */
+    public function routeEntry(string $key): ?array
+    {
+        return $this->safely(function () use ($key): ?array {
+            $json = $this->inMemory() ? $this->get($key) : $this->redis->command('boda_fast', 'GET', $key);
+            if (! is_string($json)) {
+                return null;
+            }
+            $value = json_decode($json, true);
+
+            return [is_array($value) ? $value : [], $json];
+        });
+    }
+
+    /**
+     * Writes $value unless the key no longer holds $read (null: unless it holds anything). One round trip.
+     * Returns null when written, else what the key holds now.
+     *
+     * @param  array<string, mixed>  $value
+     * @return array<string, mixed>|null
+     */
+    public function putRoute(string $key, array $value, int $seconds, ?string $read): ?array
+    {
+        return $this->safely(function () use ($key, $value, $seconds, $read): ?array {
+            $json = json_encode($value, JSON_THROW_ON_ERROR);
+            if ($this->inMemory()) {
+                $current = $this->get($key);
+                if (is_string($current) && $current !== $read) {
+                    $held = $current;
+                } else {
+                    $this->put($key, $json, max(1, $seconds));
+                    $held = null;
+                }
+            } else {
+                $held = $this->redis->eval('boda_fast', self::PUT_ROUTE, [$key], [$read ?? '', $json, max(1, $seconds)]);
+            }
+            if (! is_string($held)) {
+                return null;
+            }
+            $decoded = json_decode($held, true);
+
+            return is_array($decoded) ? $decoded : [];
+        });
+    }
+
+    /** Restarts a cached route's TTL. */
+    public function touchRoute(string $key, int $seconds): void
+    {
+        $this->safely(function () use ($key, $seconds): void {
+            if ($this->inMemory()) {
+                if (isset($this->memory[$key])) {
+                    $this->memory[$key]['expires'] = now()->timestamp + max(1, $seconds);
+                }
+            } else {
+                $this->redis->command('boda_fast', 'EXPIRE', $key, max(1, $seconds));
             }
         });
     }

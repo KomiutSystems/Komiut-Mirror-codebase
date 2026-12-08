@@ -55,7 +55,7 @@ final class PassengerApiTest extends QueueTestCase
         $res = $this->getJson(self::API.'/quote?'.http_build_query($this->points()));
 
         $expected = app(Pricing::class)->quote($this->pickupLat, $this->pickupLng, $this->dropoffLat, $this->dropoffLng, 'testing');
-        $res->assertOk()->assertExactJson($expected + ['riders_nearby' => 2, 'class' => 'boda']);
+        $res->assertOk()->assertExactJson($expected + ['riders_nearby' => 2, 'class' => 'boda', 'route' => null]);
         $this->assertGreaterThan(0, $res->json('fare'));
     }
 

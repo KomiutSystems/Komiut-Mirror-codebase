@@ -411,9 +411,8 @@ final class PullTransactionsTest extends QueueTestCase
     #[Test]
     public function every_page_is_read_whatever_size_safaricom_pages_by(): void
     {
-        // Safaricom's own example pages by 100 ("results 101-200 -> offset 100").
-        // Stopping at the first short page would read one page of a busy till and
-        // call it complete. Here pages of two, then an empty page.
+        // OffSetValue is the page number: live Pull answers page 1 for offset 1 and
+        // nothing for offset 100. Here pages of two, then an empty page.
         $this->setting();
         $bus = $this->bus();
         $this->held($bus, self::URL_ID, 'UIPDS807K6', '2026-09-25 09:32:37', 30);
@@ -429,8 +428,30 @@ final class PullTransactionsTest extends QueueTestCase
         $this->pull(['--write' => true])->assertSuccessful();
 
         $this->assertSame(3, Mpesa::withoutGlobalScopes()->whereIn('TransID', ['P1', 'P2', 'P3'])->count(), 'the second page was read');
+        Http::assertSent(fn ($req) => str_ends_with($req->url(), '/pulltransactions/v1/query') && $req['OffSetValue'] === '1');
         Http::assertSent(fn ($req) => str_ends_with($req->url(), '/pulltransactions/v1/query') && $req['OffSetValue'] === '2');
-        Http::assertSent(fn ($req) => str_ends_with($req->url(), '/pulltransactions/v1/query') && $req['OffSetValue'] === '4');
+    }
+
+    #[Test]
+    public function a_page_repeating_what_was_read_ends_the_till(): void
+    {
+        // Should Safaricom ignore OffSetValue and answer page 0 again, stop there
+        // rather than read the same page up to MAX_PAGES times.
+        $this->setting();
+        $bus = $this->bus();
+        $this->held($bus, self::URL_ID, 'UIPDS807K6', '2026-09-25 09:32:37', 30);
+        $same = Http::response(['ResponseCode' => '1000', 'ResponseMessage' => 'Success', 'Response' => [[
+            $this->row('UIPDS807K6', '2026-09-25T09:32:37Z', '30'), $this->row('P1', '2026-09-25T06:01:00Z', '10'),
+        ]]]);
+        Http::fake([
+            '*/oauth/v1/generate*' => Http::response(['access_token' => 'tok', 'expires_in' => '3599']),
+            '*/pulltransactions/v1/query' => $same,
+        ]);
+
+        $this->pull(['--write' => true])->assertSuccessful();
+
+        $this->assertSame(1, Mpesa::withoutGlobalScopes()->where('TransID', 'P1')->count());
+        $this->assertCount(2, array_filter(Http::recorded()->all(), fn ($r) => str_ends_with($r[0]->url(), '/pulltransactions/v1/query')), 'page 0, then the repeat that ends it');
     }
 
     #[Test]

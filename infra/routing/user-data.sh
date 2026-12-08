@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Owner: launch AL2023 arm64 t4g.small, standard CPU credits, 12GB gp3, public IPv4.
+# Owner: launch AL2023 arm64 t4g.large for the first Kenya build (extract peaks ~5.3GB), then run on t4g.small
+# (serving Kenya takes ~1GB); resize to t4g.large again to rebuild. Standard CPU credits, 20GB gp3, public IPv4.
 # Owner: restrict inbound 5000 to the app security group; assign the SSM IAM role.
 # Owner: create the EC2 status-check auto-recover alarm and copy the POI export to S3.
 # Owner: set ROUTING_URL and ROUTING_DRIVER in SSM after review; this script does neither.
@@ -27,13 +28,20 @@ systemctl enable --now docker
 swap=/var/lib/komiut-routing/swapfile
 install -d -m 0700 "${swap%/*}"
 [[ ! -L $swap ]] || { printf 'Refusing a symlink swap file.\n' >&2; exit 1; }
+# A Kenya osrm-extract peaks near 5.3GB: 4GB of swap lets a 4GB box rebuild in place.
+if [[ -e $swap && $(stat -c %s "$swap") != 4294967296 ]]; then
+    if swapon --noheadings --show=NAME | grep -Fxq "$swap"; then swapoff "$swap"; fi
+    truncate -s 0 "$swap"
+    dd if=/dev/zero of="$swap" bs=1M count=4096 status=none
+    mkswap "$swap"
+fi
 if [[ ! -e $swap ]]; then
-    dd if=/dev/zero of="$swap" bs=1M count=2048 status=none
+    dd if=/dev/zero of="$swap" bs=1M count=4096 status=none
     chmod 0600 "$swap"
     mkswap "$swap"
 fi
-[[ -f $swap && $(stat -c %s "$swap") == 2147483648 ]] || {
-    printf 'Existing routing swap must be a regular 2GB file.\n' >&2
+[[ -f $swap && $(stat -c %s "$swap") == 4294967296 ]] || {
+    printf 'Existing routing swap must be a regular 4GB file.\n' >&2
     exit 1
 }
 if ! swapon --noheadings --show=NAME | grep -Fxq "$swap"; then
@@ -80,6 +88,9 @@ if ! command -v osmium >/dev/null || [[ $(osmium --version | head -n1) != 'osmiu
     tar -xzf "$work/osmium.tar.gz" -C "$work"
     tar -xzf "$work/libosmium.tar.gz" -C "$work"
     tar -xzf "$work/protozero.tar.gz" -C "$work"
+    # AL2023's Boost 1.75 ships no BoostConfig.cmake; CMake's FindBoost module finds it.
+    sed -i 's/^find_package(Boost CONFIG 1\.55\.0 /find_package(Boost 1.55.0 /' "$work/osmium-tool-1.19.0/CMakeLists.txt"
+    grep -q '^find_package(Boost 1\.55\.0 REQUIRED COMPONENTS program_options)' "$work/osmium-tool-1.19.0/CMakeLists.txt"
     cmake -S "$work/osmium-tool-1.19.0" -B "$work/build" \
         -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
         -DOSMIUM_INCLUDE_DIR="$work/libosmium-2.23.1/include" \

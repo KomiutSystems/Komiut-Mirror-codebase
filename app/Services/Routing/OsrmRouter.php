@@ -12,12 +12,22 @@ final class OsrmRouter implements Router
     public function route(Point $from, Point $to, bool $withGeometry = false): RouteResult
     {
         $body = $this->get('route', [$from, $to], [
-            'overview' => 'full', 'geometries' => 'polyline', 'steps' => 'false', 'alternatives' => 'false',
+            'overview' => 'full', 'geometries' => 'polyline', 'steps' => 'false', 'alternatives' => 'true',
             'generate_hints' => 'false',
         ]);
-        $route = $body['routes'][0] ?? null;
-        if (! is_array($route) || ! is_string($route['geometry'] ?? null) || ! is_array($body['waypoints'] ?? null) || ! array_is_list($body['waypoints']) || count($body['waypoints']) !== 2) {
+        if (! is_array($body['routes'] ?? null) || ! array_is_list($body['routes']) || $body['routes'] === []
+            || ! is_array($body['waypoints'] ?? null) || ! array_is_list($body['waypoints']) || count($body['waypoints']) !== 2) {
             throw new RoutingUnavailable(true, 'MalformedRoute');
+        }
+        // The shortest road is the one priced (OSRM puts the fastest first).
+        $route = null;
+        foreach ($body['routes'] as $candidate) {
+            if (! is_array($candidate) || ! is_string($candidate['geometry'] ?? null)) {
+                throw new RoutingUnavailable(true, 'MalformedRoute');
+            }
+            if ($route === null || $this->number($candidate['distance'] ?? null) < $this->number($route['distance'] ?? null)) {
+                $route = $candidate;
+            }
         }
 
         $distanceKm = $this->number($route['distance'] ?? null) / 1000;

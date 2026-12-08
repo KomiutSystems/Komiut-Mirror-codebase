@@ -165,7 +165,7 @@ class ReplayRefusedCallbacks extends Command
         if (str_contains($path, 'billing/mpesa/confirmation')) {
             return InvoicePayment::withoutGlobalScopes()->where('mpesa_receipt', $ref)->exists()
                 ? [true, "invoice payment {$ref} recorded"]
-                : [false, "answered {$status} but no invoice payment {$ref} was recorded (no matching invoice?)"];
+                : [false, "answered {$status} but no invoice payment {$ref} was recorded (no matching invoice, or not paid to BILLING_MPESA_SHORT_CODE?)"];
         }
 
         $mpesa = Mpesa::withoutGlobalScopes()->where('TransID', $ref)->first();

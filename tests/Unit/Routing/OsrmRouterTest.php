@@ -43,7 +43,7 @@ final class OsrmRouterTest extends TestCase
 
             return str_contains($request->url(), '/36.825000,-1.286400;36.810800,-1.267600')
                 && $query['overview'] === 'full' && $query['geometries'] === 'polyline'
-                && $query['steps'] === 'false' && $query['alternatives'] === 'false'
+                && $query['steps'] === 'false' && $query['alternatives'] === 'true'
                 && $query['generate_hints'] === 'false';
         });
         Http::assertSentCount(1);

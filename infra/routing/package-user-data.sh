@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Produce a new gzip user-data file locally; this script never contacts AWS.
+# Produce the gzip first-boot script locally (user data, or SSM when over 16 KB); never contacts AWS.
 set -euo pipefail
 if (( $# != 1 )); then
     printf 'Usage: package-user-data.sh OUTPUT.gz\n' >&2
@@ -57,9 +57,11 @@ with tempfile.TemporaryDirectory(prefix="komiut-routing-userdata.", dir="/var/tm
 ROUTING_BUNDLE_PY
 '''
 payload = gzip.compress(runtime.encode("ascii"), compresslevel=9, mtime=0)
-if len(payload) > 16384:
-    raise SystemExit(f"Compressed user data is {len(payload)} bytes; EC2 allows at most 16384")
 with destination.open("xb") as output:
     output.write(payload)
-print(f"Wrote {destination}: {len(payload)} / 16384 bytes; supply as gzip user data at launch")
+if len(payload) > 16384:
+    # Too big for user data (16 KB): launch without it and run the unzipped script as root over SSM.
+    print(f"Wrote {destination}: {len(payload)} bytes, over the 16384 user data limit; run it over SSM after launch")
+else:
+    print(f"Wrote {destination}: {len(payload)} / 16384 bytes; supply as gzip user data at launch")
 PY
