@@ -185,7 +185,7 @@ final class BodaAdminView
     }
 
     /** @return array{id: int, name: ?string, phone: ?string} */
-    private static function person(?User $user, int $id): array
+    public static function person(?User $user, int $id): array
     {
         return [
             'id' => $id,

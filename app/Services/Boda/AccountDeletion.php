@@ -34,6 +34,10 @@ final class AccountDeletion
     {
         $msisdn = Msisdn::normalise($phone);
 
+        // Passengers too, so before the rider-only part: contacts go, and any live share link dies.
+        DB::table('boda_safety_contacts')->where('user_id', $userId)->delete();
+        DB::table('boda_ride_shares')->where('user_id', $userId)->delete();
+
         // users.phone is unverified: by phone only when Approval proved this user holds it,
         // and only unlinked ones (one linked to someone else, who held the number before, is theirs).
         $byPhone = $msisdn !== null && SessionEligibility::approvedLinkExists($userId, $msisdn);

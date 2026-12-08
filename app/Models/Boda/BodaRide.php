@@ -75,4 +75,14 @@ class BodaRide extends Model
     {
         return $this->hasMany(BodaRating::class, 'ride_id');
     }
+
+    public function shares()
+    {
+        return $this->hasMany(BodaRideShare::class, 'ride_id');
+    }
+
+    public function sosAlerts()
+    {
+        return $this->hasMany(BodaRideSos::class, 'ride_id');
+    }
 }

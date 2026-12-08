@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+use App\Http\Controllers\APIs\Boda\TripTrackController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -16,7 +17,8 @@ use Illuminate\Support\Facades\Route;
 | works — it was previously absent, and any route in this file died with
 | "Target class [web] does not exist".
 |
-| Keep this file to a plain landing response. API endpoints belong in
+| Keep this file to a plain landing response, plus the boda trip page
+| (/t/{token}, the link a share or SOS texts). API endpoints belong in
 | routes/api.php, and so does the load-balancer health probe (/api/up) — it must
 | stay out of the brand-scoped groups, which fail closed on an unknown Host.
 |
@@ -24,3 +26,9 @@ use Illuminate\Support\Facades\Route;
 Route::get('/', function () {
     return 'This is an API-only application.';
 });
+
+// No session or cookies: the web group is dropped (the resolver expands the group name).
+Route::get('t/{token}', [TripTrackController::class, 'page'])
+    ->where('token', '[A-Za-z0-9_-]{43}')
+    ->withoutMiddleware('web')
+    ->middleware('throttle:30,1,boda-track');

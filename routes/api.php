@@ -107,6 +107,7 @@ use App\Http\Controllers\APIs\Profile\ProfileUpdateController;
 use App\Http\Controllers\APIs\Sacco\SaccoDirectoryController;
 use App\Http\Controllers\APIs\School\SchoolBusesController;
 use App\Http\Controllers\APIs\Super\Boda\ApplicationsImageController;
+use App\Http\Controllers\APIs\Boda\TripTrackController;
 use App\Http\Controllers\Legal\LegalPagesController;
 use App\Http\Controllers\Services\SendFCMMessageController;
 use App\Http\Middleware\CheckAPIUserStatus;
@@ -1138,6 +1139,12 @@ Route::get('boda-kyc/{application}/{key}', [ApplicationsImageController::class, 
     ->whereUuid('application')
     ->whereIn('key', BodaApplication::PHOTO_KEYS)
     ->name('boda-kyc.image');
+
+// A shared boda trip, read by the /t/{token} page and anyone holding the link:
+// no token or brand header, so outside brand/auth and registered once.
+Route::get('boda/track/{token}', [TripTrackController::class, 'show'])
+    ->where('token', '[A-Za-z0-9_-]{43}')
+    ->middleware('throttle:30,1,boda-track');
 
 foreach (['auth', 'v1/auth'] as $apiPrefix) {
     Route::middleware('brand')->prefix($apiPrefix)->group($mobileApi);

@@ -12,6 +12,7 @@ use App\Http\Controllers\APIs\Super\Boda\ApplicationsController;
 use App\Http\Controllers\APIs\Super\Boda\LedgerController;
 use App\Http\Controllers\APIs\Super\Boda\RidersController;
 use App\Http\Controllers\APIs\Super\Boda\RidesController;
+use App\Http\Controllers\APIs\Super\Boda\SosController;
 use App\Http\Controllers\APIs\Super\Boda\TariffController;
 use Illuminate\Support\Facades\Route;
 
@@ -22,6 +23,7 @@ Route::middleware('permission:View Boda')->group(function (): void {
     Route::get('boda/rides/{id}', [RidesController::class, 'show'])->whereNumber('id');
     Route::get('boda/tariff', [TariffController::class, 'show']);
     Route::get('boda/ledger', [LedgerController::class, 'index']);
+    Route::get('boda/sos', [SosController::class, 'index']);
 });
 
 // Vetting, pricing and money: audited, and nothing legitimate needs them in bulk.
@@ -36,6 +38,7 @@ Route::middleware(['permission:Manage Boda', 'throttle:30,1'])->group(function (
     // A ride the app left open (e.g. in_progress, rider gone): closed by ops.
     Route::post('boda/rides/{id}/cancel', [RidesController::class, 'cancel'])->whereNumber('id');
     Route::post('boda/rides/{id}/complete', [RidesController::class, 'complete'])->whereNumber('id');
+    Route::post('boda/sos/{id}/resolve', [SosController::class, 'resolve'])->whereNumber('id');
 });
 
 // Rider applications. Review Boda for all; writes throttled and audited. No route

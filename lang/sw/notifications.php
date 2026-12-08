@@ -62,6 +62,11 @@ return [
                 'body' => 'Hatukupata mwendesha kwa safari yako. Tafadhali jaribu tena.',
             ],
         ],
+        'safety' => [
+            'share' => ':name anashiriki nawe safari ya boda ya :brand. Ifuatilie moja kwa moja: :url',
+            'sos' => 'SOS kutoka kwa :name kwenye safari ya boda ya :brand. Ona walipo: :url',
+            'someone' => 'Mwasiliani wako',
+        ],
     ],
 
     'owner_statement' => [

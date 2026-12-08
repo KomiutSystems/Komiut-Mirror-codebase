@@ -61,6 +61,11 @@ return [
                 'body' => 'We could not find a rider for your trip. Please try again.',
             ],
         ],
+        'safety' => [
+            'share' => ':name is sharing a :brand boda trip with you. Follow it live: :url',
+            'sos' => 'SOS from :name on a :brand boda trip. See where they are: :url',
+            'someone' => 'Your contact',
+        ],
     ],
 
     'owner_statement' => [

@@ -128,4 +128,35 @@ final class BlessedTextsTest extends TestCase
         $this->assertSame(10, $config['blessedtexts']['timeout']);
         $this->assertSame(self::URL, $config['blessedtexts']['url']);
     }
+
+    #[Test]
+    public function send_many_reports_each_number_by_its_key(): void
+    {
+        Log::spy();
+        Http::fake([self::URL => function (HttpRequest $r) {
+            return match ($r->data()['phone']) {
+                '254711000001' => Http::response([['status_code' => '1000']], 200),
+                '254711000002' => Http::response([['status_code' => '1009']], 200),
+                default => Http::failedConnection('cURL error: secret body'),
+            };
+        }]);
+
+        $out = app(BlessedTexts::class)->sendMany([7 => '254711000001', 9 => '254711000002', 11 => '254711000003', 12 => null], 'hi', 2.5);
+
+        $this->assertSame([7 => true, 9 => false, 11 => false, 12 => false], $out);
+        Http::assertSent(fn (HttpRequest $r): bool => $r->data() === ['api_key' => 'k-secret', 'sender_id' => 'KOMIUT', 'message' => 'hi', 'phone' => '254711000001']);
+        Log::shouldHaveReceived('critical')->with('blessedtexts: low credit')->once();
+        Log::shouldHaveReceived('warning')->with('blessedtexts: not sent', ['phone' => '2547****002', 'http' => 200, 'status_code' => '1009'])->once();
+        Log::shouldHaveReceived('warning')->with('blessedtexts: request failed', ['phone' => '2547****003', 'exception' => ConnectionException::class])->once();
+    }
+
+    #[Test]
+    public function send_many_unconfigured_sends_nothing(): void
+    {
+        Http::fake();
+        config(['services.blessedtexts.key' => '']);
+
+        $this->assertSame(['a' => false], app(BlessedTexts::class)->sendMany(['a' => '254711000001'], 'x'));
+        Http::assertNothingSent();
+    }
 }

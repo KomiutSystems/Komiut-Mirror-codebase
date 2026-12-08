@@ -2125,7 +2125,8 @@ final class CommissionPaymentsTest extends QueueTestCase
                 $this->assertMatchesRegularExpression('/^\s*access_log \S+ redacted;/m', $server, "{$env}: a server block logs the full URI");
             }
             preg_match_all('/^\s*"~(\^.*\$)"\s+"([^"]+)";/m', $conf, $m, PREG_SET_ORDER);
-            $this->assertCount(3, $m);
+            // 5 request-URI masks, then the 2 referer masks for boda share links.
+            $this->assertCount(7, $m);
             $mask = function (string $uri) use ($m): string {
                 foreach ($m as [, $re, $to]) {
                     if (preg_match('#'.$re.'#', $uri, $g) === 1) {
@@ -2140,6 +2141,10 @@ final class CommissionPaymentsTest extends QueueTestCase
             $this->assertSame('/api/wallet/top-ups/***/callback', $mask('/api/wallet/top-ups/'.str_repeat('cd', 32).'/callback'));
             $this->assertSame('/api/komiut/stk/push/response/***', $mask('/api/komiut/stk/push/response/'.str_repeat('ef', 32)));
             $this->assertSame('/api/v1/auth/boda/rider/me', $mask('/api/v1/auth/boda/rider/me'));
+            $this->assertSame('/t/***', $mask('/t/'.str_repeat('a', 43)));
+            $this->assertSame('/api/boda/track/***?x=1', $mask('/api/boda/track/'.str_repeat('b', 43).'?x=1'));
+            $this->assertSame('https://komiut.com/t/***', $mask('https://komiut.com/t/'.str_repeat('c', 43)));
+            $this->assertSame('/api/v1/auth/boda/rides/12/share', $mask('/api/v1/auth/boda/rides/12/share'));
         }
     }
 

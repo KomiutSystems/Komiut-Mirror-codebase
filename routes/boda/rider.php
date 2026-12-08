@@ -6,6 +6,8 @@ use App\Http\Controllers\APIs\Boda\RiderCommissionPaymentsController;
 use App\Http\Controllers\APIs\Boda\RiderController;
 use App\Http\Controllers\APIs\Boda\RiderDaysController;
 use App\Http\Controllers\APIs\Boda\RiderRidesController;
+use App\Http\Controllers\APIs\Boda\RideSafetyController;
+use App\Http\Controllers\APIs\Boda\SafetyContactsController;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Route;
 
@@ -39,3 +41,14 @@ Route::get('boda/rider/rides/{ride}', [RiderRidesController::class, 'show'])->mi
 foreach (['arrived', 'start', 'complete', 'cancel', 'rate'] as $bodaStep) {
     Route::post("boda/rider/rides/{ride}/{$bodaStep}", [RiderRidesController::class, $bodaStep])->middleware($bodaWrite)->whereNumber('ride');
 }
+
+// Safety: the same contacts list as the passenger's (a rider profile required), trip share and SOS.
+Route::get('boda/rider/contacts', [SafetyContactsController::class, 'index'])->middleware('auth:sanctum')->defaults('side', 'rider');
+Route::post('boda/rider/contacts', [SafetyContactsController::class, 'store'])->middleware([...$bodaWrite, 'throttle:20,1,boda-contacts'])->defaults('side', 'rider');
+Route::put('boda/rider/contacts/{contact}', [SafetyContactsController::class, 'update'])
+    ->middleware(['auth:sanctum', 'user_status_api', 'throttle:20,1,boda-contacts'])->defaults('side', 'rider')->whereNumber('contact');
+Route::delete('boda/rider/contacts/{contact}', [SafetyContactsController::class, 'destroy'])
+    ->middleware(['auth:sanctum', 'user_status_api', 'throttle:20,1,boda-contacts'])->defaults('side', 'rider')->whereNumber('contact');
+Route::post('boda/rider/rides/{ride}/share', [RideSafetyController::class, 'riderShare'])->middleware([...$bodaWrite, 'throttle:10,1,boda-share'])->whereNumber('ride');
+Route::delete('boda/rider/rides/{ride}/share', [RideSafetyController::class, 'riderUnshare'])->middleware(['auth:sanctum', 'user_status_api'])->whereNumber('ride');
+Route::post('boda/rider/rides/{ride}/sos', [RideSafetyController::class, 'riderSos'])->middleware([...$bodaWrite, 'throttle:10,1,boda-sos'])->whereNumber('ride');
