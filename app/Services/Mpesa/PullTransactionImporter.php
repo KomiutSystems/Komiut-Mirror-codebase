@@ -64,8 +64,11 @@ final class PullTransactionImporter
             'failed' => 0, 'skipped' => [], 'drift' => null, 'missing_kes' => 0.0, 'rows' => []];
 
         $rows = [];
-        for ($page = 0, $offset = 0; $page < self::MAX_PAGES; $page++) {
-            $res = $client->pullQuery($shortCode, $from->format('Y-m-d H:i:s'), $to->format('Y-m-d H:i:s'), $offset);
+        $seen = [];
+        for ($page = 0; $page < self::MAX_PAGES; $page++) {
+            // OffSetValue is the PAGE number (0, 1, 2...), 100 rows a page, as
+            // live Pull answers on 2026-12-08: a row offset read page 0 only.
+            $res = $client->pullQuery($shortCode, $from->format('Y-m-d H:i:s'), $to->format('Y-m-d H:i:s'), $page);
             if ($res === null) {
                 // Mid-till, a page we could not read means the set is
                 // incomplete: nothing is written for this till this run.
@@ -83,10 +86,19 @@ final class PullTransactionImporter
                 }
                 break;
             }
+            // A page with no receipt we have not seen means Safaricom is repeating itself: done.
+            $fresh = 0;
+            foreach ($batch as $raw) {
+                $id = (string) (array_change_key_case((array) $raw, CASE_LOWER)['transactionid'] ?? '');
+                if ($id === '' || ! isset($seen[$id])) {
+                    $fresh++;
+                    $seen[$id] = true;
+                }
+            }
+            if ($fresh === 0) {
+                break;
+            }
             array_push($rows, ...$batch);
-            // Paged by offset until an empty page: the page size is Safaricom's
-            // to choose (their own example pages by 100).
-            $offset += count($batch);
         }
 
         $payments = [];
