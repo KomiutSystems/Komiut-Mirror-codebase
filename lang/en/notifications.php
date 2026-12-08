@@ -33,6 +33,34 @@ return [
             'title' => 'Ride closed by support',
             'body' => 'Your ride was marked complete and its commission recorded.',
         ],
+        'passenger' => [
+            'ride_accepted' => [
+                'title' => 'Rider on the way: :plate',
+                'body' => ':name on :plate is coming to pick you up.',
+                'body_no_name' => 'Your rider on :plate is coming to pick you up.',
+            ],
+            'rider_arrived' => [
+                'title' => 'Your rider has arrived: :plate',
+                'body' => 'Your rider is waiting at the pickup point.',
+            ],
+            'ride_started' => [
+                'title' => 'Your trip has started',
+                'body' => 'You are on your way. The fare is KES :fare.',
+            ],
+            'ride_completed' => [
+                'title' => 'Ride complete',
+                'body' => 'You have arrived. Pay the rider KES :fare.',
+                'body_support' => 'Your ride has been marked complete.',
+            ],
+            'rider_handed_back' => [
+                'title' => 'Finding you another rider (:plate cancelled)',
+                'body' => 'Your rider cancelled. We are finding you another one.',
+            ],
+            'ride_no_rider' => [
+                'title' => 'No rider found',
+                'body' => 'We could not find a rider for your trip. Please try again.',
+            ],
+        ],
     ],
 
     'owner_statement' => [

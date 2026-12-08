@@ -34,6 +34,13 @@ return [
     // Nairobi boda average, km/h.
     'avg_kmh' => max(1.0, (float) env('BODA_AVG_KMH', 22)),
 
+    // Passenger's rider.minutes_to_pickup: a queued router call, never on a ping or a poll.
+    'eta' => [
+        'every_seconds' => (int) env('BODA_ETA_EVERY_SECONDS', 20),   // at most one router call per accepted ride per window
+        'ttl_seconds' => (int) env('BODA_ETA_TTL_SECONDS', 45),       // older than this reads null
+        'redis_connection' => env('BODA_ETA_REDIS_CONNECTION', 'boda_fast'),
+    ],
+
     'fare_distance' => env('BODA_FARE_DISTANCE', 'straight'),
     'fare_ratio_cap' => max(1.0, (float) env('BODA_FARE_RATIO_CAP', 2.0)),
 

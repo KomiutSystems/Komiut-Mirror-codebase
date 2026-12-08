@@ -34,6 +34,34 @@ return [
             'title' => 'Safari imefungwa na usaidizi',
             'body' => 'Safari yako imewekwa kuwa imekamilika na kamisheni yake imerekodiwa.',
         ],
+        'passenger' => [
+            'ride_accepted' => [
+                'title' => 'Mwendesha yuko njiani: :plate',
+                'body' => ':name kwenye :plate anakuja kukuchukua.',
+                'body_no_name' => 'Mwendesha wako kwenye :plate anakuja kukuchukua.',
+            ],
+            'rider_arrived' => [
+                'title' => 'Mwendesha amefika: :plate',
+                'body' => 'Mwendesha wako anakusubiri mahali pa kuchukuliwa.',
+            ],
+            'ride_started' => [
+                'title' => 'Safari yako imeanza',
+                'body' => 'Uko njiani. Nauli ni KES :fare.',
+            ],
+            'ride_completed' => [
+                'title' => 'Safari imekamilika',
+                'body' => 'Umefika. Mlipe mwendesha KES :fare.',
+                'body_support' => 'Safari yako imewekwa kama imekamilika.',
+            ],
+            'rider_handed_back' => [
+                'title' => 'Tunakutafutia mwendesha mwingine (:plate ameghairi)',
+                'body' => 'Mwendesha wako ameghairi. Tunakutafutia mwingine.',
+            ],
+            'ride_no_rider' => [
+                'title' => 'Hakuna mwendesha aliyepatikana',
+                'body' => 'Hatukupata mwendesha kwa safari yako. Tafadhali jaribu tena.',
+            ],
+        ],
     ],
 
     'owner_statement' => [

@@ -51,6 +51,8 @@ final class Dispatcher
         private readonly CommissionPolicy $commissions,
         private readonly DispatchOrder $order,
         private readonly Router $router,
+        private readonly PassengerUpdates $passengerUpdates,
+        private readonly PickupEta $eta,
     ) {}
 
     /**
@@ -247,7 +249,8 @@ final class Dispatcher
 
         if ($ended) {
             $this->changed((int) $ride->id, RideStatus::NoRider);
-            $this->notify((int) $ride->passenger_id, 'No rider found', 'We could not find a rider for your trip. Please try again.', (int) $ride->id);
+            // A copy: the caller's model is stale (status changed by DB::table) and theirs to refresh.
+            $this->passengerUpdates->send(BodaRide::find($ride->id) ?? $ride, 'ride_no_rider');
         }
 
         return $live;
@@ -384,14 +387,8 @@ final class Dispatcher
         $this->withdrawForRider($rider, 'assigned_elsewhere');
         $this->presence->rideAssigned((int) $rider->id, (int) $ride->id);
         $this->changed((int) $ride->id, RideStatus::Accepted);
-        $rider->loadMissing('user');
-        $this->notify(
-            (int) $ride->passenger_id,
-            // Plate in the title: NotificationService dedupes on title, and a re-dispatched ride gets a new rider.
-            'Rider on the way: '.$rider->plate,
-            trim(($rider->user?->firstname ?? 'Your rider').' on '.$rider->plate.' is coming to pick you up.'),
-            (int) $ride->id,
-        );
+        $this->passengerUpdates->send($ride, 'ride_accepted', $rider);
+        $this->eta->nudge((int) $ride->id, (int) $rider->id);
 
         return DispatchResult::ok(['ride' => RideView::forRider($ride)], 200, $ride);
     }
@@ -521,7 +518,7 @@ final class Dispatcher
 
         $this->presence->rideReleased((int) $rider->id, (int) $fresh->id);
         $this->changed((int) $fresh->id, RideStatus::Requested);
-        $this->notify((int) $fresh->passenger_id, 'Finding you another rider ('.$rider->plate.' cancelled)', 'Your rider cancelled. We are finding you another one.', (int) $fresh->id);
+        $this->passengerUpdates->send($fresh, 'rider_handed_back', $rider);
 
         try {
             $this->offerNext($fresh);
@@ -621,7 +618,7 @@ final class Dispatcher
 
         $this->presence->rideReleased((int) $fresh->rider_id, (int) $fresh->id);
         $this->changed((int) $fresh->id, RideStatus::Completed);
-        $this->notify((int) $fresh->passenger_id, 'Ride complete', 'Your ride has been marked complete.', (int) $fresh->id);
+        $this->passengerUpdates->send($fresh, 'ride_completed', null, 'support');
         $this->notify(
             $this->riderUserId((int) $fresh->rider_id),
             'Ride closed by support',
@@ -911,10 +908,14 @@ final class Dispatcher
             $this->presence->rideReleased((int) $rider->id, (int) $fresh->id);
         }
         $this->changed((int) $fresh->id, $to);
-        if ($to === RideStatus::Arrived) {
-            $this->notify((int) $fresh->passenger_id, 'Your rider has arrived: '.$rider->plate, 'Your rider is waiting at the pickup point.', (int) $fresh->id);
-        } elseif ($to === RideStatus::Completed) {
-            $this->notify((int) $fresh->passenger_id, 'Ride complete', 'You have arrived. Pay the rider KES '.number_format((float) $fresh->fare).'.', (int) $fresh->id);
+        $type = match ($to) {
+            RideStatus::Arrived => 'rider_arrived',
+            RideStatus::InProgress => 'ride_started',
+            RideStatus::Completed => 'ride_completed',
+            default => null,
+        };
+        if ($type !== null) {
+            $this->passengerUpdates->send($fresh, $type, $rider);
         }
 
         return DispatchResult::ok(['ride' => RideView::forRider($fresh)], 200, $fresh);

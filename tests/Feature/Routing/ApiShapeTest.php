@@ -55,6 +55,9 @@ final class ApiShapeTest extends QueueTestCase
         'R1' => [
             'quote' => ['route', 'route.polyline', 'route.distance_m', 'route.duration_s'],
         ],
+        'PS1' => [
+            'passenger_ride' => ['ride.rider.minutes_to_pickup'],
+        ],
     ];
 
     protected function setUp(): void
@@ -325,8 +328,12 @@ final class ApiShapeTest extends QueueTestCase
             'latitude' => $this->pickupLat,
             'longitude' => $this->pickupLng,
         ])->assertStatus(202);
+        $this->assertTrue($this->boda()->arrived($ride->refresh(), $rider)->ok);
+        $this->assertTrue($this->boda()->start($ride, $rider)->ok);
+        Sanctum::actingAs($passenger);
+        $this->getJson(self::API.'/rides/current')->assertOk()->assertJsonPath('ride.status', 'in_progress');
 
-        // Request, offer, accept, polls and pings: still only the quote's route.
+        // Request, offer, accept, arrive, start, polls and pings: still only the quote's route.
         Http::assertSentCount(1);
     }
 

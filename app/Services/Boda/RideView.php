@@ -173,6 +173,8 @@ final class RideView
             'heading' => $live ? $p?->heading : null,
             'recorded_at' => $live ? self::time($p?->recorded_at) : null,
             'distance_to_pickup_km' => $ride->status === RideStatus::Accepted ? self::riderToPickupKm($ride, $p) : null,
+            // One Redis GET, only while accepted; the job fills it from the router.
+            'minutes_to_pickup' => $live && $ride->status === RideStatus::Accepted ? app(PickupEta::class)->minutes((int) $ride->id, (int) $rider->id) : null,
         ];
     }
 

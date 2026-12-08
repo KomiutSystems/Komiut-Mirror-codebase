@@ -77,6 +77,10 @@ final class Presence
             ]);
             $this->broadcast($r->rideId, $r->presence);
         }
+        // Gate in Redis, router in a queued job: never on the ping itself.
+        if ($r->accepted && $r->rideId !== null) {
+            app(PickupEta::class)->nudge($r->rideId, (int) $rider->id);
+        }
 
         return $r;
     }

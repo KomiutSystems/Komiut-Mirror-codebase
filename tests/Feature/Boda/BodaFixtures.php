@@ -7,6 +7,7 @@ namespace Tests\Feature\Boda;
 use App\Enums\Boda\OfferStatus;
 use App\Enums\Boda\RideStatus;
 use App\Enums\UserType;
+use App\Events\Boda\BodaPassengerRideEvent;
 use App\Events\Boda\BodaRideOffered;
 use App\Events\Boda\BodaRiderMoved;
 use App\Events\Boda\BodaRideUpdated;
@@ -44,7 +45,7 @@ trait BodaFixtures
         // Whole seconds: the timestamp columns have no fraction.
         Carbon::setTestNow(Carbon::now()->startOfSecond());
         // Only these: a bare Event::fake() would also swallow the model hooks that stamp brand.
-        Event::fake([BodaRideOffered::class, BodaRideUpdated::class, BodaRiderMoved::class]);
+        Event::fake([BodaRideOffered::class, BodaRideUpdated::class, BodaRiderMoved::class, BodaPassengerRideEvent::class]);
     }
 
     protected function boda(): Dispatcher

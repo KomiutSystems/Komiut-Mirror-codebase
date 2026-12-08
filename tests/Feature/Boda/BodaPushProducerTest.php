@@ -127,7 +127,7 @@ final class BodaPushProducerTest extends QueueTestCase
     }
 
     #[Test]
-    public function existing_passenger_lifecycle_notices_keep_their_type_copy_and_audience(): void
+    public function passenger_lifecycle_notices_are_typed_and_keep_their_copy(): void
     {
         $rider = $this->riderNearPickup(0.6);
         $passenger = $this->makePassenger();
@@ -136,11 +136,11 @@ final class BodaPushProducerTest extends QueueTestCase
         $this->assertTrue($this->boda()->start($ride, $rider)->ok);
         $this->assertTrue($this->boda()->complete($ride, $rider)->ok);
         $notices = Notification::sent($passenger, PlatformNotification::class);
-        $this->assertCount(3, $notices);
-        $this->assertSame(['Rider on the way: '.$rider->plate, 'Your rider has arrived: '.$rider->plate, 'Ride complete'], $notices->pluck('title')->all());
+        $this->assertCount(4, $notices);
+        $this->assertSame(['Rider on the way: '.$rider->plate, 'Your rider has arrived: '.$rider->plate, 'Your trip has started', 'Ride complete'], $notices->pluck('title')->all());
+        $this->assertSame(['ride_accepted', 'rider_arrived', 'ride_started', 'ride_completed'], $notices->map(fn ($n) => $n->push->type)->all());
         foreach ($notices as $notice) {
             $this->assertSame(NotificationType::Ride, $notice->type);
-            $this->assertSame('ride', $notice->push->type);
             $this->assertSame('passenger', $notice->push->audience);
             $this->assertNull($notice->push->condition);
         }
