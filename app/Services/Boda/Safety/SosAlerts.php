@@ -38,6 +38,8 @@ final class SosAlerts
                 ->where('status', BodaRideSos::OPEN)->lockForUpdate()->first();
             if ($sos !== null) {
                 $sos->forceFill([
+                    // After a hand-back the passenger's emergency is on the new rider's bike.
+                    'rider_id' => $fresh->rider_id,
                     'latitude' => $lat,
                     'longitude' => $lng,
                     'accuracy_m' => $accuracy,
@@ -103,13 +105,17 @@ final class SosAlerts
                 'resolved_by' => $staffId,
                 'resolution_note' => $note,
             ])->save();
-            if ($locked->platform_notification_id !== null) {
-                PlatformNotification::whereKey($locked->platform_notification_id)->whereNull('resolved_at')
-                    ->update(['resolved_at' => now(), 'resolved_by' => $staffId]);
-            }
+            // Every alert of this SOS: a raise after the dedupe window opened a new one.
+            PlatformNotification::where('dedupe_key', self::dedupeKey($locked))->whereNull('resolved_at')
+                ->update(['resolved_at' => now(), 'resolved_by' => $staffId]);
 
             return $locked;
         });
+    }
+
+    private static function dedupeKey(BodaRideSos $sos): string
+    {
+        return 'boda.sos:'.$sos->id;
     }
 
     /** After commit, before any text. No coordinates or phones in the event: the location is on the SOS row. */
@@ -125,7 +131,7 @@ final class SosAlerts
                 brand: $ride->brand,
                 subject: ['type' => 'boda_ride', 'id' => (string) $ride->id],
                 data: ['ride_id' => (int) $ride->id, 'sos_id' => (int) $sos->id, 'side' => $side, 'raised_count' => (int) $sos->raised_count],
-                dedupeKey: 'boda.sos:'.$sos->id,
+                dedupeKey: self::dedupeKey($sos),
                 windowMinutes: 120,
             ));
             if ((int) $sos->platform_notification_id !== (int) $n->id) {

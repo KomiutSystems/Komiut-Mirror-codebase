@@ -13,6 +13,7 @@ use App\Services\Boda\OfferTransitions;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 /** One live trip link per (ride, side, sharer). A repeat returns the same link and texts only contacts not texted yet. */
 final class TripShares
@@ -112,13 +113,25 @@ final class TripShares
     /** The share or SOS text in the user's language. */
     public static function message(string $key, BodaRide $ride, User $user, string $url, string $locale): string
     {
-        $first = trim((string) ($user->firstname ?? ''));
+        $first = self::senderName((string) ($user->firstname ?? ''));
 
         return __('notifications.boda.safety.'.$key, [
-            'name' => $first !== '' ? $first : __('notifications.boda.safety.someone', [], $locale),
+            'name' => $first ?? __('notifications.boda.safety.someone', [], $locale),
             'brand' => (string) config('brands.'.$ride->brand.'.name', 'Komiut'),
             'url' => $url,
         ], $locale);
+    }
+
+    /**
+     * The user-chosen name under the brand's sender ID: the first word's ASCII letters only (GSM-7, one segment,
+     * no digits or links), at most 20.
+     */
+    public static function senderName(string $firstname): ?string
+    {
+        $word = (string) strtok(trim($firstname), " \t\r\n");
+        $name = substr(trim((string) preg_replace("/[^A-Za-z'-]/", '', Str::ascii($word)), "'-"), 0, 20);
+
+        return $name !== '' ? $name : null;
     }
 
     /**

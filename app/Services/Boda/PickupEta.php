@@ -11,7 +11,8 @@ use Illuminate\Support\Facades\Log;
 
 /**
  * The rider's road minutes to pickup, cached in Redis by a queued job. Never throws, never touches the DB.
- * Keys (no client prefix): boda:eta:{ride}:{rider} (minutes), boda:eta_gate:{ride}:{rider} (one job per window).
+ * Keys (no client prefix): boda:eta:{ride}:{rider} (minutes) on the presence connection, which the poll has open
+ * already; boda:eta_gate:{ride}:{rider} (one job per window) on boda.eta.redis_connection.
  */
 final class PickupEta
 {
@@ -40,7 +41,7 @@ final class PickupEta
     public function minutes(int $rideId, int $riderId): ?int
     {
         try {
-            $value = $this->raw()->command($this->connection(), 'GET', self::key($rideId, $riderId));
+            $value = $this->raw()->command($this->valueConnection(), 'GET', self::key($rideId, $riderId));
 
             return is_numeric($value) ? (int) $value : null;
         } catch (\Throwable) {
@@ -53,9 +54,9 @@ final class PickupEta
     {
         try {
             if ($minutes === null) {
-                $this->raw()->command($this->connection(), 'DEL', self::key($rideId, $riderId));
+                $this->raw()->command($this->valueConnection(), 'DEL', self::key($rideId, $riderId));
             } else {
-                $this->raw()->command($this->connection(), 'SET', self::key($rideId, $riderId), $minutes, 'EX', max(1, (int) config('boda.eta.ttl_seconds', 45)));
+                $this->raw()->command($this->valueConnection(), 'SET', self::key($rideId, $riderId), $minutes, 'EX', max(1, (int) config('boda.eta.ttl_seconds', 45)));
             }
         } catch (\Throwable $e) {
             report($e);
@@ -91,6 +92,12 @@ final class PickupEta
     private function connection(): string
     {
         return (string) config('boda.eta.redis_connection', 'boda_fast');
+    }
+
+    /** The minutes key: one connection per poll, the one Presence::live reads on. */
+    private function valueConnection(): string
+    {
+        return (string) config('boda.presence_redis_connection', 'boda');
     }
 
     private function degraded(\Throwable $e): void

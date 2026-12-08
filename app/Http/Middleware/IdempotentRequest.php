@@ -6,9 +6,11 @@ namespace App\Http\Middleware;
 
 use Closure;
 use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Context;
+use Illuminate\Support\Facades\Crypt;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
@@ -34,6 +36,9 @@ use Symfony\Component\HttpFoundation\Response;
  * and a retry should genuinely run again. Everything below 500 is stored,
  * including a 422: the answer to "this exact attempt" does not change.
  *
+ * Options: 'brand' scopes the key to the resolved brand; 'sealed' stores the body
+ * encrypted (APP_KEY), for a response carrying a bearer secret such as a share link.
+ *
  * Without the header nothing here happens; the endpoint behaves as before.
  * Redis in production (shared across both app hosts), so a retry landing on
  * the other host still sees the first attempt.
@@ -44,8 +49,9 @@ class IdempotentRequest
 
     private const LOCK_SECONDS = 30;
 
-    public function handle(Request $request, Closure $next, ?string $scope = null): Response
+    public function handle(Request $request, Closure $next, string ...$options): Response
     {
+        $sealed = in_array('sealed', $options, true);
         $key = trim((string) $request->header('Idempotency-Key', ''));
 
         if ($key === '' || ! $request->isMethod('POST')) {
@@ -67,7 +73,7 @@ class IdempotentRequest
 
         // Opt-in for new brand-scoped endpoints; preserve every legacy key.
         // Use only the server-resolved brand, never a body/header assertion.
-        if ($scope === 'brand') {
+        if (in_array('brand', $options, true)) {
             $brand = Context::get('brand');
             if (! is_string($brand) || $brand === '') {
                 return $next($request);
@@ -75,15 +81,15 @@ class IdempotentRequest
             $cacheKey .= ':brand:'.hash('sha256', $brand);
         }
 
-        if (($stored = Cache::get($cacheKey)) !== null) {
-            return $this->replay($stored);
+        if (($replay = $this->replay(Cache::get($cacheKey))) !== null) {
+            return $replay;
         }
 
         $lock = Cache::lock($cacheKey.':lock', self::LOCK_SECONDS);
 
         if ($lock->get()) {
             try {
-                return $this->runAndStore($request, $next, $cacheKey);
+                return $this->runAndStore($request, $next, $cacheKey, $sealed);
             } finally {
                 $lock->release();
             }
@@ -99,28 +105,29 @@ class IdempotentRequest
         }
 
         try {
-            if (($stored = Cache::get($cacheKey)) !== null) {
-                return $this->replay($stored);
+            if (($replay = $this->replay(Cache::get($cacheKey))) !== null) {
+                return $replay;
             }
 
-            return $this->runAndStore($request, $next, $cacheKey);
+            return $this->runAndStore($request, $next, $cacheKey, $sealed);
         } finally {
             $lock->release();
         }
     }
 
     /** Run the request and keep its answer for the retries. Caller holds the lock. */
-    private function runAndStore(Request $request, Closure $next, string $cacheKey): Response
+    private function runAndStore(Request $request, Closure $next, string $cacheKey, bool $sealed): Response
     {
         $response = $next($request);
 
         $status = $response->getStatusCode();
         if ($status < 500 && $status !== 429) {
+            $body = (string) $response->getContent();
             Cache::put($cacheKey, [
                 'status' => $status,
-                'body' => $response->getContent(),
+                'body' => $sealed ? Crypt::encryptString($body) : $body,
                 'content_type' => $response->headers->get('Content-Type', 'application/json'),
-            ], self::TTL_SECONDS);
+            ] + ($sealed ? ['sealed' => true] : []), self::TTL_SECONDS);
         }
 
         $response->headers->set('Idempotent-Replayed', 'false');
@@ -128,9 +135,24 @@ class IdempotentRequest
         return $response;
     }
 
-    /** @param  array{status: int, body: string, content_type: string}  $stored */
-    private function replay(array $stored): Response
+    /**
+     * Null: nothing stored, or a sealed body that no longer decrypts (APP_KEY rotated), so the request runs.
+     *
+     * @param  array{status: int, body: string, content_type: string, sealed?: bool}|null  $stored
+     */
+    private function replay(?array $stored): ?Response
     {
+        if ($stored === null) {
+            return null;
+        }
+        if ($stored['sealed'] ?? false) {
+            try {
+                $stored['body'] = Crypt::decryptString($stored['body']);
+            } catch (DecryptException) {
+                return null;
+            }
+        }
+
         return response($stored['body'], $stored['status'])->withHeaders([
             'Content-Type' => $stored['content_type'],
             'Idempotent-Replayed' => 'true',

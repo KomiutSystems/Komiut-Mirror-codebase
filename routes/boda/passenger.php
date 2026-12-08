@@ -23,6 +23,7 @@ Route::post('boda/rides/{ride}/reports', [PassengerRidesController::class, 'repo
     ->middleware(['auth:sanctum', 'user_status_api', 'throttle:10,1,boda-report', 'idempotent'])->whereNumber('ride');
 
 // Safety: emergency contacts (one list per user, shared with boda/rider/contacts), trip share and SOS.
+// Share and SOS replies carry the link: their idempotency copy is sealed.
 Route::get('boda/passenger/contacts', [SafetyContactsController::class, 'index'])->middleware('auth:sanctum')->defaults('side', 'passenger');
 Route::post('boda/passenger/contacts', [SafetyContactsController::class, 'store'])
     ->middleware(['auth:sanctum', 'user_status_api', 'throttle:20,1,boda-contacts', 'idempotent'])->defaults('side', 'passenger');
@@ -31,8 +32,8 @@ Route::put('boda/passenger/contacts/{contact}', [SafetyContactsController::class
 Route::delete('boda/passenger/contacts/{contact}', [SafetyContactsController::class, 'destroy'])
     ->middleware(['auth:sanctum', 'user_status_api', 'throttle:20,1,boda-contacts'])->defaults('side', 'passenger')->whereNumber('contact');
 Route::post('boda/rides/{ride}/share', [RideSafetyController::class, 'passengerShare'])
-    ->middleware(['auth:sanctum', 'user_status_api', 'throttle:10,1,boda-share', 'idempotent'])->whereNumber('ride');
+    ->middleware(['auth:sanctum', 'user_status_api', 'throttle:10,1,boda-share', 'idempotent:sealed'])->whereNumber('ride');
 Route::delete('boda/rides/{ride}/share', [RideSafetyController::class, 'passengerUnshare'])
     ->middleware(['auth:sanctum', 'user_status_api'])->whereNumber('ride');
 Route::post('boda/rides/{ride}/sos', [RideSafetyController::class, 'passengerSos'])
-    ->middleware(['auth:sanctum', 'user_status_api', 'throttle:10,1,boda-sos', 'idempotent'])->whereNumber('ride');
+    ->middleware(['auth:sanctum', 'user_status_api', 'throttle:10,1,boda-sos', 'idempotent:sealed'])->whereNumber('ride');

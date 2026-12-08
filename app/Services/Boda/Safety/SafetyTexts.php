@@ -28,48 +28,14 @@ final class SafetyTexts
             return;
         }
 
-        $claimed = DB::transaction(function () use ($kind, $target, $ride, $side, $userId, $contacts): array {
-            $target::query()->whereKey($target->getKey())->lockForUpdate()->value('id');
-            $stale = now()->subSeconds((int) config('boda.safety.sending_stale_seconds', 120));
-            $done = $this->rows($target)
-                ->where(fn ($q) => $q->where('status', BodaSafetyText::SENT)
-                    ->orWhere(fn ($q) => $q->where('status', BodaSafetyText::SENDING)->where('updated_at', '>', $stale)))
-                ->pluck('contact_id')->map(fn ($id): int => (int) $id)->all();
-            $candidates = $contacts->reject(fn (BodaSafetyContact $c): bool => in_array((int) $c->id, $done, true))
-                ->sortBy('id')->values();
-            if ($candidates->isEmpty()) {
-                return [];
-            }
+        try {
+            $claimed = $this->claim($kind, $target, $ride, $side, $userId, $contacts);
+        } catch (\Throwable $e) {
+            // The SOS or share is committed already: never a 500 for its texts.
+            report($e);
 
-            $caps = [
-                'ride' => (int) config('boda.safety.texts_per_ride', 12) - BodaSafetyText::where('ride_id', $ride->id)->where('side', $side)->where('created_at', '>', now()->subDay())->count(),
-                'user' => (int) config('boda.safety.texts_per_user_day', 30) - BodaSafetyText::where('user_id', $userId)->where('created_at', '>', now()->subDay())->count(),
-                'global' => (int) config('boda.safety.texts_global_hour', 500) - BodaSafetyText::where('created_at', '>', now()->subHour())->count(),
-            ];
-            $room = max(0, min($caps));
-            if ($room < $candidates->count()) {
-                Log::warning('boda.safety_text_cap', ['ride_id' => (int) $ride->id, 'side' => $side, 'cap' => (string) array_search(min($caps), $caps, true)]);
-            }
-
-            $claimed = [];
-            foreach ($candidates->take($room) as $contact) {
-                $row = BodaSafetyText::create([
-                    'brand' => $ride->brand,
-                    'user_id' => $userId,
-                    'ride_id' => $ride->id,
-                    'side' => $side,
-                    'kind' => $kind,
-                    // An SOS text records the link it carried: a new link (share deleted, then SOS again) re-texts everyone.
-                    'share_id' => $target instanceof BodaRideShare ? $target->id : $target->share_id,
-                    'sos_id' => $target instanceof BodaRideSos ? $target->id : null,
-                    'contact_id' => $contact->id,
-                    'status' => BodaSafetyText::SENDING,
-                ]);
-                $claimed[(int) $contact->id] = ['row' => (int) $row->id, 'msisdn' => Msisdn::normalise($contact->phone)];
-            }
-
-            return $claimed;
-        });
+            return;
+        }
         if ($claimed === []) {
             return;
         }
@@ -96,6 +62,69 @@ final class SafetyTexts
         if ($failed !== []) {
             BodaSafetyText::whereIn('id', $failed)->update(['status' => BodaSafetyText::FAILED, 'updated_at' => now()]);
         }
+    }
+
+    /**
+     * Under the target's locks: the contacts not texted yet, within the caps, marked sending.
+     *
+     * @param  Collection<int, BodaSafetyContact>  $contacts
+     * @return array<int, array{row: int, msisdn: ?string}>
+     */
+    private function claim(string $kind, BodaRideShare|BodaRideSos $target, BodaRide $ride, string $side, int $userId, Collection $contacts): array
+    {
+        return DB::transaction(function () use ($kind, $target, $ride, $side, $userId, $contacts): array {
+            // The link first, then the SOS: the order a revoke's ON DELETE SET NULL locks them. A link deleted since
+            // (or replaced) is never texted.
+            $shareId = $target instanceof BodaRideShare ? (int) $target->id : (int) $target->share_id;
+            if (BodaRideShare::whereKey($shareId)->lockForUpdate()->value('id') === null) {
+                return [];
+            }
+            if ($target instanceof BodaRideSos && (int) BodaRideSos::whereKey($target->id)->lockForUpdate()->value('share_id') !== $shareId) {
+                return [];
+            }
+            $stale = now()->subSeconds((int) config('boda.safety.sending_stale_seconds', 120));
+            $done = $this->rows($target)
+                ->where(fn ($q) => $q->where('status', BodaSafetyText::SENT)
+                    ->orWhere(fn ($q) => $q->where('status', BodaSafetyText::SENDING)->where('updated_at', '>', $stale)))
+                ->pluck('contact_id')->map(fn ($id): int => (int) $id)->all();
+            $candidates = $contacts->reject(fn (BodaSafetyContact $c): bool => in_array((int) $c->id, $done, true))
+                ->sortBy('id')->values();
+            if ($candidates->isEmpty()) {
+                return [];
+            }
+
+            // Each kind its own budget: shares never leave an SOS texting nobody. Per ride, per raiser (a hand-back's next rider starts afresh).
+            $cap = fn (string $name, int $default): int => (int) config('boda.safety.'.($kind === 'sos' ? 'sos_' : '').$name, $default);
+            $mine = BodaSafetyText::where('kind', $kind);
+            $caps = [
+                'ride' => $cap('texts_per_ride', 12) - (clone $mine)->where('ride_id', $ride->id)->where('side', $side)->where('user_id', $userId)->where('created_at', '>', now()->subDay())->count(),
+                'user' => $cap('texts_per_user_day', 30) - (clone $mine)->where('user_id', $userId)->where('created_at', '>', now()->subDay())->count(),
+                'global' => $cap('texts_global_hour', $kind === 'sos' ? 1000 : 500) - (clone $mine)->where('created_at', '>', now()->subHour())->count(),
+            ];
+            $room = max(0, min($caps));
+            if ($room < $candidates->count()) {
+                Log::warning('boda.safety_text_cap', ['ride_id' => (int) $ride->id, 'side' => $side, 'cap' => (string) array_search(min($caps), $caps, true)]);
+            }
+
+            $claimed = [];
+            foreach ($candidates->take($room) as $contact) {
+                $row = BodaSafetyText::create([
+                    'brand' => $ride->brand,
+                    'user_id' => $userId,
+                    'ride_id' => $ride->id,
+                    'side' => $side,
+                    'kind' => $kind,
+                    // An SOS text records the link it carried: a new link (share deleted, then SOS again) re-texts everyone.
+                    'share_id' => $shareId,
+                    'sos_id' => $target instanceof BodaRideSos ? $target->id : null,
+                    'contact_id' => $contact->id,
+                    'status' => BodaSafetyText::SENDING,
+                ]);
+                $claimed[(int) $contact->id] = ['row' => (int) $row->id, 'msisdn' => Msisdn::normalise($contact->phone)];
+            }
+
+            return $claimed;
+        });
     }
 
     /**

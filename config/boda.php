@@ -38,15 +38,19 @@ return [
     'eta' => [
         'every_seconds' => (int) env('BODA_ETA_EVERY_SECONDS', 20),   // at most one router call per accepted ride per window
         'ttl_seconds' => (int) env('BODA_ETA_TTL_SECONDS', 45),       // older than this reads null
-        'redis_connection' => env('BODA_ETA_REDIS_CONNECTION', 'boda_fast'),
+        'redis_connection' => env('BODA_ETA_REDIS_CONNECTION', 'boda_fast'),  // the ping's gate only; the minutes live on presence_redis_connection
     ],
 
-    // Trip sharing and SOS texts. The caps count boda_safety_texts rows (every attempt).
+    // Trip sharing and SOS texts. The caps count boda_safety_texts rows (every attempt) of the same kind.
     'safety' => [
         'max_contacts' => 3,
-        'texts_per_ride' => (int) env('BODA_SAFETY_TEXTS_PER_RIDE', 12),        // per ride and side, rolling 24 h
+        'texts_per_ride' => (int) env('BODA_SAFETY_TEXTS_PER_RIDE', 12),        // per ride, side and sharer, rolling 24 h
         'texts_per_user_day' => (int) env('BODA_SAFETY_TEXTS_PER_USER_DAY', 30), // rolling 24 h
         'texts_global_hour' => (int) env('BODA_SAFETY_TEXTS_GLOBAL_HOUR', 500),  // SMS-pumping breaker
+        // SOS texts count only SOS texts, so shares never use up an emergency's budget.
+        'sos_texts_per_ride' => (int) env('BODA_SAFETY_SOS_TEXTS_PER_RIDE', 12),
+        'sos_texts_per_user_day' => (int) env('BODA_SAFETY_SOS_TEXTS_PER_USER_DAY', 30),
+        'sos_texts_global_hour' => (int) env('BODA_SAFETY_SOS_TEXTS_GLOBAL_HOUR', 1000),
         'sms_timeout' => (float) env('BODA_SAFETY_SMS_TIMEOUT', 5),
         'sending_stale_seconds' => 120,
         // Share link base per brand: https://<host>/t/<token>, the apex nginx sends to php. Unknown brand: app.url.

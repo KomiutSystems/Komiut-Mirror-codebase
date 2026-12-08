@@ -43,12 +43,14 @@ foreach (['arrived', 'start', 'complete', 'cancel', 'rate'] as $bodaStep) {
 }
 
 // Safety: the same contacts list as the passenger's (a rider profile required), trip share and SOS.
+// Share and SOS replies carry the link: their idempotency copy is sealed.
+$bodaSealed = ['auth:sanctum', 'user_status_api', 'idempotent:sealed'];
 Route::get('boda/rider/contacts', [SafetyContactsController::class, 'index'])->middleware('auth:sanctum')->defaults('side', 'rider');
 Route::post('boda/rider/contacts', [SafetyContactsController::class, 'store'])->middleware([...$bodaWrite, 'throttle:20,1,boda-contacts'])->defaults('side', 'rider');
 Route::put('boda/rider/contacts/{contact}', [SafetyContactsController::class, 'update'])
     ->middleware(['auth:sanctum', 'user_status_api', 'throttle:20,1,boda-contacts'])->defaults('side', 'rider')->whereNumber('contact');
 Route::delete('boda/rider/contacts/{contact}', [SafetyContactsController::class, 'destroy'])
     ->middleware(['auth:sanctum', 'user_status_api', 'throttle:20,1,boda-contacts'])->defaults('side', 'rider')->whereNumber('contact');
-Route::post('boda/rider/rides/{ride}/share', [RideSafetyController::class, 'riderShare'])->middleware([...$bodaWrite, 'throttle:10,1,boda-share'])->whereNumber('ride');
+Route::post('boda/rider/rides/{ride}/share', [RideSafetyController::class, 'riderShare'])->middleware([...$bodaSealed, 'throttle:10,1,boda-share'])->whereNumber('ride');
 Route::delete('boda/rider/rides/{ride}/share', [RideSafetyController::class, 'riderUnshare'])->middleware(['auth:sanctum', 'user_status_api'])->whereNumber('ride');
-Route::post('boda/rider/rides/{ride}/sos', [RideSafetyController::class, 'riderSos'])->middleware([...$bodaWrite, 'throttle:10,1,boda-sos'])->whereNumber('ride');
+Route::post('boda/rider/rides/{ride}/sos', [RideSafetyController::class, 'riderSos'])->middleware([...$bodaSealed, 'throttle:10,1,boda-sos'])->whereNumber('ride');

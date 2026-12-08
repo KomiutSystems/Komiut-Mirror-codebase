@@ -66,6 +66,7 @@ return new class extends Migration
                 $table->index(['status', 'last_raised_at']);
                 $table->index(['brand', 'status']);
                 $table->index(['ride_id']);
+                $table->index(['share_id']);   // a share delete's ON DELETE SET NULL
             });
             if (DB::getDriverName() === 'pgsql') {
                 // One open SOS per raiser: rider B never updates rider A's after a hand-back.
@@ -88,6 +89,7 @@ return new class extends Migration
                 $table->timestamps();
                 $table->index(['share_id', 'contact_id']);
                 $table->index(['sos_id', 'contact_id']);
+                $table->index(['contact_id']);   // a contact delete's ON DELETE SET NULL
                 $table->index(['user_id', 'created_at']);
                 $table->index(['ride_id', 'side', 'created_at']);
                 $table->index(['created_at']);

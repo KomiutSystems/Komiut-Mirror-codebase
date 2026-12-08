@@ -409,7 +409,7 @@ final class TripShareTest extends QueueTestCase
         $this->actAsUser($rider->user);
         $riderPath = ltrim(self::RIDER_API."/rides/{$ride->id}/share", '/');
         $riderToken = $this->tokenOf($this->postJson('/'.$riderPath, [], ['Idempotency-Key' => 'rider-sealed'])->assertOk()->json('share.url'));
-        $riderStored = Cache::get('idempotency:'.$rider->user_id.':'.$riderPath.':'.hash('sha256', 'rider-sealed').':brand:'.hash('sha256', 'testing'));
+        $riderStored = Cache::get('idempotency:'.$rider->user_id.':'.$riderPath.':'.hash('sha256', 'rider-sealed'));
         $this->assertIsArray($riderStored);
         $this->assertStringNotContainsString($riderToken, serialize($riderStored));
     }
